@@ -71,8 +71,16 @@ type FnUsbClaimInterface = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
 type FnUsbReleaseInterface = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
 type FnUsbBulkWrite =
     unsafe extern "C" fn(*mut c_void, c_int, *const c_char, c_int, c_int) -> c_int;
-type FnUsbControlMsg =
-    unsafe extern "C" fn(*mut c_void, c_int, c_int, c_int, c_int, *mut c_char, c_int, c_int) -> c_int;
+type FnUsbControlMsg = unsafe extern "C" fn(
+    *mut c_void,
+    c_int,
+    c_int,
+    c_int,
+    c_int,
+    *mut c_char,
+    c_int,
+    c_int,
+) -> c_int;
 type FnUsbStrerror = unsafe extern "C" fn() -> *const c_char;
 
 #[derive(Debug, Clone)]
@@ -119,35 +127,59 @@ pub fn ms9132_frame_footer(yuv: bool) -> [u8; 8] {
 }
 
 pub fn build_ms9132_rgb_frame(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    write_ms9132_rgb_frame(&mut out, width, height, rgba)?;
+    Ok(out)
+}
+
+pub fn build_ms9132_uyvy_frame(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    write_ms9132_uyvy_frame(&mut out, width, height, rgba)?;
+    Ok(out)
+}
+
+fn pixel_count(width: u32, height: u32, rgba: &[u8]) -> Result<usize, String> {
     let count = (width as usize)
         .checked_mul(height as usize)
         .ok_or_else(|| "dimension overflow".to_string())?;
     if rgba.len() < count * 4 {
         return Err("rgba buffer too small".to_string());
     }
-    let mut out = Vec::with_capacity(16 + count * 3);
+    Ok(count)
+}
+
+/// Scrive il frame RGB in `out` riusandone la memoria.
+pub fn write_ms9132_rgb_frame(
+    out: &mut Vec<u8>,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(), String> {
+    let count = pixel_count(width, height, rgba)?;
+    out.clear();
+    out.reserve(16 + count * 3);
     out.extend_from_slice(&ms9132_frame_header(width, height, false));
     for px in rgba[..count * 4].chunks_exact(4) {
         // BGR byte order with 0xFF -> 0xFE escape (observed at 0x1FCA2 in vendor SDK)
         let b = if px[2] == 0xFF { 0xFE } else { px[2] };
         let g = if px[1] == 0xFF { 0xFE } else { px[1] };
         let r = if px[0] == 0xFF { 0xFE } else { px[0] };
-        out.push(b);
-        out.push(g);
-        out.push(r);
+        out.extend_from_slice(&[b, g, r]);
     }
     out.extend_from_slice(&ms9132_frame_footer(false));
-    Ok(out)
+    Ok(())
 }
 
-pub fn build_ms9132_uyvy_frame(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
-    let count = (width as usize)
-        .checked_mul(height as usize)
-        .ok_or_else(|| "dimension overflow".to_string())?;
-    if rgba.len() < count * 4 {
-        return Err("rgba buffer too small".to_string());
-    }
-    let mut out = Vec::with_capacity(16 + count * 2);
+/// Scrive il frame UYVY 4:2:2 in `out` riusandone la memoria.
+pub fn write_ms9132_uyvy_frame(
+    out: &mut Vec<u8>,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(), String> {
+    let count = pixel_count(width, height, rgba)?;
+    out.clear();
+    out.reserve(16 + count * 2);
     out.extend_from_slice(&ms9132_frame_header(width, height, true));
     let pixels = &rgba[..count * 4];
     for p in (0..count).step_by(2) {
@@ -166,7 +198,7 @@ pub fn build_ms9132_uyvy_frame(width: u32, height: u32, rgba: &[u8]) -> Result<V
         out.extend_from_slice(&[u, y0, v, y1]);
     }
     out.extend_from_slice(&ms9132_frame_footer(true));
-    Ok(out)
+    Ok(())
 }
 
 fn cmd_b5_read(addr: u16) -> [u8; 8] {
@@ -241,8 +273,8 @@ struct Libusb0Api {
 
 impl Libusb0Api {
     fn load(explicit_dll: Option<&str>) -> Result<Self, String> {
-        let path = find_libusb0_path(explicit_dll)
-            .ok_or_else(|| "libusb0.dll non trovata".to_string())?;
+        let path =
+            find_libusb0_path(explicit_dll).ok_or_else(|| "libusb0.dll non trovata".to_string())?;
         unsafe {
             let lib = Library::new(&path)
                 .map_err(|e| format!("Caricamento {} fallito: {e}", path.display()))?;
@@ -256,10 +288,12 @@ impl Libusb0Api {
             let usb_open: Symbol<FnUsbOpen> = lib.get(b"usb_open\0").map_err(|e| e.to_string())?;
             let usb_close: Symbol<FnUsbClose> =
                 lib.get(b"usb_close\0").map_err(|e| e.to_string())?;
-            let usb_claim_interface: Symbol<FnUsbClaimInterface> =
-                lib.get(b"usb_claim_interface\0").map_err(|e| e.to_string())?;
-            let usb_release_interface: Symbol<FnUsbReleaseInterface> =
-                lib.get(b"usb_release_interface\0").map_err(|e| e.to_string())?;
+            let usb_claim_interface: Symbol<FnUsbClaimInterface> = lib
+                .get(b"usb_claim_interface\0")
+                .map_err(|e| e.to_string())?;
+            let usb_release_interface: Symbol<FnUsbReleaseInterface> = lib
+                .get(b"usb_release_interface\0")
+                .map_err(|e| e.to_string())?;
             let usb_bulk_write: Symbol<FnUsbBulkWrite> =
                 lib.get(b"usb_bulk_write\0").map_err(|e| e.to_string())?;
             let usb_control_msg: Symbol<FnUsbControlMsg> =
@@ -351,6 +385,7 @@ pub struct Ms9132Backend {
     vic: u8,
     report_id: u8,
     frames: u64,
+    tx: Vec<u8>,
 }
 
 unsafe impl Send for Ms9132Backend {}
@@ -380,7 +415,10 @@ impl Ms9132Backend {
             unsafe {
                 (api.usb_close)(handle);
             }
-            return Err(format!("usb_claim_interface(3) fallito: {}", api.err_str(rc)));
+            return Err(format!(
+                "usb_claim_interface(3) fallito: {}",
+                api.err_str(rc)
+            ));
         }
 
         let mut backend = Self {
@@ -393,6 +431,7 @@ impl Ms9132Backend {
             vic,
             report_id: 0,
             frames: 0,
+            tx: Vec::new(),
         };
         backend.init_sdk()?;
         backend.apply_video()?;
@@ -577,7 +616,7 @@ impl Ms9132Backend {
 
 impl Drop for Ms9132Backend {
     fn drop(&mut self) {
-        self.disconnect();
+        self.close();
     }
 }
 
@@ -590,10 +629,6 @@ impl DisplayBackend for Ms9132Backend {
         }
     }
 
-    fn is_connected(&self) -> bool {
-        !self.handle.is_null()
-    }
-
     fn send_frame(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
         if self.handle.is_null() {
             return Err("Handle MS9132 chiuso".to_string());
@@ -603,10 +638,23 @@ impl DisplayBackend for Ms9132Backend {
             self.height = height;
             self.apply_video()?;
         }
-        let pkt = match self.pixfmt {
-            Ms9132PixFmt::Rgb888 => build_ms9132_rgb_frame(width, height, rgba)?,
-            Ms9132PixFmt::Uyvy => build_ms9132_uyvy_frame(width, height, rgba)?,
-        };
+        let mut pkt = std::mem::take(&mut self.tx);
+        match self.pixfmt {
+            Ms9132PixFmt::Rgb888 => write_ms9132_rgb_frame(&mut pkt, width, height, rgba)?,
+            Ms9132PixFmt::Uyvy => write_ms9132_uyvy_frame(&mut pkt, width, height, rgba)?,
+        }
+        let result = self.write_packet(&pkt);
+        self.tx = pkt;
+        result
+    }
+
+    fn disconnect(&mut self) {
+        self.close();
+    }
+}
+
+impl Ms9132Backend {
+    fn write_packet(&mut self, pkt: &[u8]) -> Result<(), String> {
         let rc = unsafe {
             (self.api.usb_bulk_write)(
                 self.handle,
@@ -627,13 +675,13 @@ impl DisplayBackend for Ms9132Backend {
             return Err(format!("bulk ZLP fallito: {}", self.api.err_str(zlp_rc)));
         }
         self.frames += 1;
-        if self.frames % COMMIT_EVERY == 0 {
+        if self.frames.is_multiple_of(COMMIT_EVERY) {
             self.health_check();
         }
         Ok(())
     }
 
-    fn disconnect(&mut self) {
+    fn close(&mut self) {
         if !self.handle.is_null() {
             unsafe {
                 let _ = (self.api.usb_release_interface)(self.handle, INTERFACE_BULK);
@@ -665,7 +713,10 @@ mod tests {
 
         let uyvy = build_ms9132_uyvy_frame(320, 1480, &rgba).expect("uyvy");
         assert_eq!(uyvy.len(), 947_216);
-        assert_eq!(&uyvy[..8], &[0xFF, 0x02, 0x00, 0x00, 0x00, 0x14, 0x05, 0xC8]);
+        assert_eq!(
+            &uyvy[..8],
+            &[0xFF, 0x02, 0x00, 0x00, 0x00, 0x14, 0x05, 0xC8]
+        );
         assert_eq!(&uyvy[uyvy.len() - 8..], &[0xFF, 0xC2, 0, 0, 0, 0, 0, 0]);
     }
 

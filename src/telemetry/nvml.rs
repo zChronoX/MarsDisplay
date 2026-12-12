@@ -59,9 +59,7 @@ impl NvmlCollector {
         let lib = unsafe {
             Library::new("nvml.dll")
                 .or_else(|_| Library::new(r"C:\Windows\System32\nvml.dll"))
-                .or_else(|_| {
-                    Library::new(r"C:\Program Files\NVIDIA Corporation\NVSMI\nvml.dll")
-                })
+                .or_else(|_| Library::new(r"C:\Program Files\NVIDIA Corporation\NVSMI\nvml.dll"))
                 .ok()?
         };
 
@@ -87,16 +85,16 @@ impl NvmlCollector {
                 }
                 return None;
             }
-            let get_handle: Symbol<FnGetHandle> =
-                match lib.get(b"nvmlDeviceGetHandleByIndex_v2\0") {
-                    Ok(s) => s,
-                    Err(_) => {
-                        if let Some(f) = shutdown {
-                            let _ = f();
-                        }
-                        return None;
+            let get_handle: Symbol<FnGetHandle> = match lib.get(b"nvmlDeviceGetHandleByIndex_v2\0")
+            {
+                Ok(s) => s,
+                Err(_) => {
+                    if let Some(f) = shutdown {
+                        let _ = f();
                     }
-                };
+                    return None;
+                }
+            };
             let mut device: NvmlDevice = std::ptr::null_mut();
             if get_handle(0, &mut device) != 0 || device.is_null() {
                 if let Some(f) = shutdown {
@@ -119,14 +117,26 @@ impl NvmlCollector {
                 "NVIDIA GPU".to_string()
             };
 
-            let fn_get_temp = lib.get::<FnGetTemp>(b"nvmlDeviceGetTemperature\0").ok().map(|s| *s);
+            let fn_get_temp = lib
+                .get::<FnGetTemp>(b"nvmlDeviceGetTemperature\0")
+                .ok()
+                .map(|s| *s);
             let fn_get_util = lib
                 .get::<FnGetUtil>(b"nvmlDeviceGetUtilizationRates\0")
                 .ok()
                 .map(|s| *s);
-            let fn_get_mem = lib.get::<FnGetMem>(b"nvmlDeviceGetMemoryInfo\0").ok().map(|s| *s);
-            let fn_get_fan = lib.get::<FnGetFan>(b"nvmlDeviceGetFanSpeed\0").ok().map(|s| *s);
-            let fn_get_power = lib.get::<FnGetPower>(b"nvmlDeviceGetPowerUsage\0").ok().map(|s| *s);
+            let fn_get_mem = lib
+                .get::<FnGetMem>(b"nvmlDeviceGetMemoryInfo\0")
+                .ok()
+                .map(|s| *s);
+            let fn_get_fan = lib
+                .get::<FnGetFan>(b"nvmlDeviceGetFanSpeed\0")
+                .ok()
+                .map(|s| *s);
+            let fn_get_power = lib
+                .get::<FnGetPower>(b"nvmlDeviceGetPowerUsage\0")
+                .ok()
+                .map(|s| *s);
 
             Some(Self {
                 _lib: lib,

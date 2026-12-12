@@ -1,13 +1,14 @@
-use crate::autostart;
 use crate::config::{AppConfig, BackendKind, Orientation, ThemePreset};
 use crate::display::DisplayStatus;
-use crate::render::glass::{
+use crate::render::draw::{
     draw_ambient_background, draw_circle, draw_glass_card, draw_pill, draw_progress_bar,
-    draw_rounded_rgba_image, draw_traffic_light, TrafficLightKind,
+    draw_rounded_rgba_image,
 };
+use crate::render::icons::{draw_traffic_light, TrafficLightKind};
 use crate::render::text::{FontWeight, TextRenderer};
 use crate::render::theme::{GlassTheme, Rgba};
 use crate::telemetry::weather::WeatherSnapshot;
+use crate::telemetry::CpuSensorSource;
 use crate::telemetry::TelemetrySnapshot;
 use std::path::Path;
 
@@ -36,7 +37,6 @@ pub enum UiAction {
     ToggleShowFans,
     ToggleAutostart,
     ToggleStartMinimized,
-    ElevateAdmin,
     OpenConfigFile,
     QuitApp,
 }
@@ -91,6 +91,7 @@ pub struct DesktopUiState<'a> {
     pub city_draft: &'a str,
     pub city_focused: bool,
     pub notice: Option<&'a str>,
+    pub autostart_on: bool,
 }
 
 pub fn render_desktop_window(
@@ -114,14 +115,16 @@ pub fn render_desktop_window(
         15.0,
         26.0,
         26.0,
-        theme.accent.with_alpha(if theme.is_light { 36 } else { 52 }),
+        theme
+            .accent
+            .with_alpha(if theme.is_light { 36 } else { 52 }),
         theme.pill_border,
     );
     draw_circle(pixmap, 35.0, 28.0, 5.0, theme.accent);
 
     text.draw_text(
         pixmap,
-        FontWeight::Bold,
+        FontWeight::Medium,
         15.5,
         58.0,
         18.0,
@@ -187,7 +190,11 @@ pub fn render_desktop_window(
     let tl_r = 7.0;
     let tl_group_hover = is_hovered(state.hover_pos, w - 92.0, 14.0, 76.0, 28.0);
     let tl_defs = [
-        (w - 76.0, TrafficLightKind::Minimize, UiAction::MinimizeWindow),
+        (
+            w - 76.0,
+            TrafficLightKind::Minimize,
+            UiAction::MinimizeWindow,
+        ),
         (
             w - 54.0,
             TrafficLightKind::Maximize {
@@ -221,7 +228,7 @@ pub fn render_desktop_window(
     let min_right_w = 520.0;
     let max_left_w = (w - pad * 2.0 - col_gap - min_right_w).max(260.0);
     let max_pv_w = (max_left_w - 52.0).max(190.0);
-    let max_pv_h = (content_h - 62.0).max(400.0).min(960.0);
+    let max_pv_h = (content_h - 62.0).clamp(400.0, 960.0);
 
     let mut pv_h = max_pv_h;
     let mut pv_w = pv_h * aspect;
@@ -306,7 +313,7 @@ pub fn render_desktop_window(
 
     text.draw_text(
         pixmap,
-        FontWeight::Bold,
+        FontWeight::Medium,
         11.5,
         rx + 20.0,
         c1_y + 16.0,
@@ -315,9 +322,21 @@ pub fn render_desktop_window(
     );
 
     let themes = [
-        (ThemePreset::FrostLight, "Frost Light", Rgba::rgb(225, 237, 253)),
-        (ThemePreset::MidnightGlass, "Midnight", Rgba::rgb(17, 48, 108)),
-        (ThemePreset::BurgundyGlass, "Burgundy", Rgba::rgb(122, 18, 52)),
+        (
+            ThemePreset::FrostLight,
+            "Frost Light",
+            Rgba::rgb(225, 237, 253),
+        ),
+        (
+            ThemePreset::MidnightGlass,
+            "Midnight",
+            Rgba::rgb(17, 48, 108),
+        ),
+        (
+            ThemePreset::BurgundyGlass,
+            "Burgundy",
+            Rgba::rgb(122, 18, 52),
+        ),
         (ThemePreset::EmeraldGlass, "Emerald", Rgba::rgb(12, 108, 84)),
     ];
     let th_w = (rw - 40.0 - 24.0) / 4.0;
@@ -351,7 +370,7 @@ pub fn render_desktop_window(
     let bg_lbl_y = c1_y + (c1_h * 0.49).max(86.0);
     text.draw_text(
         pixmap,
-        FontWeight::Bold,
+        FontWeight::Medium,
         11.5,
         rx + 20.0,
         bg_lbl_y,
@@ -464,7 +483,7 @@ pub fn render_desktop_window(
     // Row 1: Weather city input + Apply + live summary
     text.draw_text(
         pixmap,
-        FontWeight::Bold,
+        FontWeight::Medium,
         11.5,
         rx + 20.0,
         c2_y + 16.0,
@@ -565,7 +584,7 @@ pub fn render_desktop_window(
     let usb_lbl_y = c2_y + (c2_h * 0.31).max(80.0);
     text.draw_text(
         pixmap,
-        FontWeight::Bold,
+        FontWeight::Medium,
         11.5,
         rx + 20.0,
         usb_lbl_y,
@@ -613,7 +632,7 @@ pub fn render_desktop_window(
 
     text.draw_text(
         pixmap,
-        FontWeight::Bold,
+        FontWeight::Medium,
         11.5,
         rx + 20.0,
         r3_lbl_y,
@@ -649,7 +668,7 @@ pub fn render_desktop_window(
 
     text.draw_text(
         pixmap,
-        FontWeight::Bold,
+        FontWeight::Medium,
         11.5,
         right_group_x,
         r3_lbl_y,
@@ -692,7 +711,7 @@ pub fn render_desktop_window(
     let q_lbl = format!("QUALITÀ JPEG ({}%)", state.cfg.jpeg_quality);
     text.draw_text(
         pixmap,
-        FontWeight::Bold,
+        FontWeight::Medium,
         11.5,
         rx + 20.0,
         q_y,
@@ -772,91 +791,68 @@ pub fn render_desktop_window(
     let c3_y = c2_y + c2_h + card_gap;
     draw_glass_card(pixmap, rx, c3_y, rw, c3_h, 24.0, &theme, false);
 
-    let (hw_txt, hw_dot, hw_clickable) = if state.tele.pawnio_active {
-        ("CPU: PawnIO", theme.success, false)
-    } else if state.tele.hwinfo_active {
-        ("HWiNFO: Attivo", theme.success, false)
-    } else if state.tele.cpu_temp_c.is_some() {
-        ("Temp CPU: OK", theme.success, false)
-    } else if !state.tele.is_elevated {
-        ("CPU: Abilita Admin", theme.warning, true)
-    } else {
-        ("Sensori CPU: N/D", theme.text_muted, false)
+    // Temperatura e consumo CPU: arrivano da MSI Afterburner o da HWiNFO, se aperti
+    let (cpu_txt, cpu_dot) = match state.tele.cpu_source {
+        CpuSensorSource::Afterburner => ("CPU: MSI Afterburner", theme.success),
+        CpuSensorSource::HwInfo => ("CPU: HWiNFO", theme.success),
+        CpuSensorSource::None => ("CPU: apri MSI Afterburner", theme.warning),
     };
-    let nv_txt = if state.tele.nvml_active {
-        "NVML: Attivo"
+    let (nv_txt, nv_dot) = if state.tele.nvml_active {
+        ("GPU: NVML", theme.success)
     } else {
-        "NVML: N/A"
+        ("GPU: NVML assente", theme.text_muted)
     };
-    let ram_txt = format!("RAM App: {:.1} MB", state.tele.app_ram_mb);
+    let ram_txt = format!("RAM app: {:.1} MB", state.tele.app_ram_mb);
 
     let badge_w = (rw - 56.0) / 3.0;
     let badges = [
-        (hw_txt, hw_dot, hw_clickable),
-        (
-            nv_txt,
-            if state.tele.nvml_active {
-                theme.success
-            } else {
-                theme.text_muted
-            },
-            false,
-        ),
-        (ram_txt.as_str(), theme.success, false),
+        (cpu_txt, cpu_dot),
+        (nv_txt, nv_dot),
+        (ram_txt.as_str(), theme.success),
     ];
-    for (i, (lbl, dot, clickable)) in badges.iter().enumerate() {
+    for (i, (lbl, dot)) in badges.iter().enumerate() {
         let bx = rx + 20.0 + i as f32 * (badge_w + 8.0);
         let by = c3_y + 14.0;
-        let hovered = *clickable && is_hovered(state.hover_pos, bx, by, badge_w, 26.0);
-        let border = if hovered {
-            theme.accent
-        } else if *clickable {
-            theme.warning.with_alpha(150)
-        } else {
-            theme.pill_border
-        };
-        draw_pill(pixmap, bx, by, badge_w, 26.0, theme.pill_fill, border);
+        draw_pill(
+            pixmap,
+            bx,
+            by,
+            badge_w,
+            26.0,
+            theme.pill_fill,
+            theme.pill_border,
+        );
         draw_circle(pixmap, bx + 12.0, by + 13.0, 3.3, *dot);
         text.draw_text_clipped(
             pixmap,
-            if *clickable {
-                FontWeight::Bold
-            } else {
-                FontWeight::Regular
-            },
+            FontWeight::Regular,
             11.5,
             bx + 21.0,
             by + 6.0,
-            if *clickable {
-                theme.text_primary
-            } else {
-                theme.text_secondary
-            },
+            theme.text_secondary,
             lbl,
             bx + 21.0,
             bx + badge_w - 8.0,
         );
-        if *clickable {
-            hits.push(HitTarget {
-                x: bx,
-                y: by,
-                w: badge_w,
-                h: 26.0,
-                action: UiAction::ElevateAdmin,
-                slider: None,
-            });
-        }
     }
 
     // 3 compact Apple-style switches across the middle row
     let toggle_y = c3_y + (c3_h * 0.38).max(52.0);
     let tog_w = (rw - 64.0) / 3.0;
-    let auto_on = state.cfg.autostart || autostart::is_autostart_enabled();
+    let auto_on = state.autostart_on;
 
     let toggles = [
-        ("Mostra Ventole", state.cfg.show_fans, UiAction::ToggleShowFans),
+        (
+            "Mostra Ventole",
+            state.cfg.show_fans,
+            UiAction::ToggleShowFans,
+        ),
         ("Avvio Windows", auto_on, UiAction::ToggleAutostart),
-        ("Avvia in Tray", state.cfg.start_minimized, UiAction::ToggleStartMinimized),
+        (
+            "Avvia in Tray",
+            state.cfg.start_minimized,
+            UiAction::ToggleStartMinimized,
+        ),
     ];
     for (i, (label, on, action)) in toggles.iter().enumerate() {
         let tx = rx + 20.0 + i as f32 * (tog_w + 12.0);
@@ -940,7 +936,9 @@ fn draw_choice_pill(
     let hov = is_hovered(hover, x, y, w, h);
     let (fill, border, txt_col) = if selected {
         (
-            theme.accent.with_alpha(if theme.is_light { 42 } else { 72 }),
+            theme
+                .accent
+                .with_alpha(if theme.is_light { 42 } else { 72 }),
             theme.accent.with_alpha(200),
             theme.text_primary,
         )
@@ -953,7 +951,7 @@ fn draw_choice_pill(
     text.draw_text_centered(
         pixmap,
         if selected {
-            FontWeight::Bold
+            FontWeight::Medium
         } else {
             FontWeight::Regular
         },
@@ -982,7 +980,9 @@ fn draw_theme_pill(
     let hov = is_hovered(hover, x, y, w, h);
     let (fill, border, txt_col) = if selected {
         (
-            theme.accent.with_alpha(if theme.is_light { 42 } else { 72 }),
+            theme
+                .accent
+                .with_alpha(if theme.is_light { 42 } else { 72 }),
             theme.accent.with_alpha(200),
             theme.text_primary,
         )
@@ -997,13 +997,15 @@ fn draw_theme_pill(
         x + 16.0,
         y + h * 0.5,
         7.0,
-        theme.rim_top.with_alpha(if theme.is_light { 210 } else { 170 }),
+        theme
+            .rim_top
+            .with_alpha(if theme.is_light { 210 } else { 170 }),
     );
     draw_circle(pixmap, x + 16.0, y + h * 0.5, 5.8, swatch);
     text.draw_text_clipped(
         pixmap,
         if selected {
-            FontWeight::Bold
+            FontWeight::Medium
         } else {
             FontWeight::Regular
         },

@@ -1,37 +1,53 @@
 # MarsDisplay
 
-Controller nativo Windows ultra-leggero scritto in Rust per il display IPS **360×960** del case **Mars Gaming MC-3TCORELCD** (con supporto automatico sia per controller **HLVMAX seriale `33C3:F101`** sia per **MacroSilicon MS9132 `345F:9132`**).
+Controller leggero per il display IPS **360×960** del case **Mars Gaming MC-3TCORELCD**, scritto in Rust, solo Windows. Supporta i controller **HLVMAX seriale `33C3:F101`** e **MacroSilicon MS9132 `345F:9132`** (modalità `Auto` con riconnessione automatica).
 
-## Caratteristiche principali
+## Sensori
 
-- **Design Minimal Apple Liquid Glass** (4 preset curati: `Frost Light`, `Midnight Glass`, `Burgundy Glass`, `Emerald Glass`, più supporto sfondi personalizzati statici e **GIF animate** con velo regolabile).
-- **System Tray + Finestra Desktop on-demand**: finestra ridimensionabile e massimizzabile con pulsanti semaforo stile Apple in alto a destra; quando chiusa in tray viene distrutta (`DestroyWindow`) azzerando l'uso di memoria grafica in background.
-- **Telemetria completa in tempo reale**:
-  - **CPU Temperatura (°C) e Consumo reale (Watt)** letti direttamente dai registri hardware tramite **PawnIO** (`AMDFamily17` SMN/RAPL e `IntelMSR` DTS/RAPL, richiede privilegi Admin) oppure tramite **HWiNFO Shared Memory** (`HWiNFO_SENS_SM2`).
-  - **GPU NVIDIA** tramite `nvml.dll` caricata dinamicamente (carico, temperatura, VRAM, Watt, ventola).
-  - **RAM, Disco principale e Rete** (velocità Down/Up + **Ping ICMP** in tempo reale).
-  - **Meteo integrato** nell'header accanto a ora e data (configurabile per città via Open-Meteo, con temperatura attuale, condizione e min/max).
-- **Now Playing integrato (Windows GSMTC)**: pillola orizzontale in basso con riconoscimento piattaforma (`Spotify`, `YouTube Music`, `YouTube`), copertina arrotondata, scorrimento titolo/artista e stato minimale pulito quando non c'è riproduzione attiva.
-- **Backend hardware intercambiabili**:
-  - `HLVMAX` (`33C3:F101`, COM virtuale a 2 Mbaud, header binario da 60 byte + JPEG baseline 4:2:0).
-  - `MS9132` (`345F:9132`, caricamento dinamico `libusb0.dll`, RGB888 / UYVY).
-  - Modalità `Auto` con hot-plug e coda drop-frame a 1 slot.
+| Dato | Sorgente |
+|---|---|
+| Temperatura e consumo CPU | **MSI Afterburner** (memoria condivisa `MAHMSharedMemory`), in alternativa **HWiNFO** (`Shared Memory Support`) |
+| GPU NVIDIA | NVML (driver NVIDIA); per altre GPU Afterburner o HWiNFO |
+| Carico e frequenza CPU | contatori PDH di Windows (gli stessi di Gestione attività) |
+| RAM, disco C:, rete | API di Windows (solo schede fisiche, niente doppi conteggi) |
+| Ventole | HWiNFO |
+| Meteo | Open-Meteo (nessuna chiave) |
+| Musica | Windows (GSMTC): Spotify, YouTube Music, YouTube nel browser |
+
+Non servono privilegi di amministratore né driver di MarsDisplay. In Afterburner: *Impostazioni → Monitoraggio*, attiva **CPU temperature** e **CPU power** (il grafico può restare nascosto). Afterburner deve essere aperto, anche ridotto a icona.
+
+Diagnostica: `mars-display.exe --sensors` mostra cosa arriva da ogni sorgente.
+
+## Consumi
+
+Il pannello viene ridisegnato solo quando cambia qualcosa (dati una volta al secondo, musica, meteo, impostazioni). Sfondo e card sono disegnati una volta e copiati; si torna a 15–60 FPS solo con una GIF di sfondo o un titolo lungo che scorre. Senza pannello collegato e con la finestra chiusa non si disegna nulla.
 
 ## Build
 
 ```powershell
-# Build con console CLI (utile per test e diagnostica)
-cargo build --release --offline
-
-# Build finale silenzioso per uso quotidiano / avvio con Windows (nessuna finestra console)
-cargo build --release --offline --features gui-subsystem
+cargo build --release                          # con console (diagnostica)
+cargo build --release --features gui-subsystem # senza console, per l'uso quotidiano
 ```
 
-## Verifica con il case reale (quando arriva)
+## Struttura
 
-1. Collega l'header USB interno del pannello e verifica in **Gestione Dispositivi** o con:
-   ```powershell
-   .\target\release\mars-display.exe --list-devices
-   ```
-2. Avvia `mars-display.exe` — in modalità `Auto` rileverà automaticamente `33C3:F101` (o `MS9132` se presente `libusb0.dll`).
-3. Se il pannello usa una porta COM diversa o un orientamento ruotato, selezionalo dalla finestra impostazioni o da `%APPDATA%\MarsDisplay\config.toml`.
+```
+src/
+  main.rs            avvio e comandi da riga di comando
+  app.rs             stato condiviso e ciclo di rendering del pannello
+  config.rs          config.toml (%APPDATA%\MarsDisplay o accanto all'exe)
+  autostart.rs       avvio con Windows (registro HKCU\…\Run)
+  util.rs            funzioni condivise
+  telemetry/         sensori: afterburner, hwinfo, nvml, system, ping, meteo
+  media/             brano in riproduzione (tipi + lettura da Windows in gsmtc.rs)
+  display/           HLVMAX (JPEG su seriale) e MS9132 (libusb0)
+  render/            disegno del pannello: panel (layout), draw, icons, text, theme, background
+  ui/                tray e finestra impostazioni
+assets/fonts/        Google Sans Flex (SIL OFL 1.1, vedi OFL.txt), incorporato nell'exe
+```
+
+## Verifica con il case reale
+
+1. Collega l'header USB del pannello e controlla con `mars-display.exe --list-devices`.
+2. Avvia `mars-display.exe`: in `Auto` trova da solo `33C3:F101` (o MS9132 se c'è `libusb0.dll`).
+3. Porta COM o orientamento diversi: dalla finestra impostazioni o da `config.toml`.

@@ -2,19 +2,14 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemePreset {
+    #[default]
     FrostLight,
     MidnightGlass,
     BurgundyGlass,
     EmeraldGlass,
-}
-
-impl Default for ThemePreset {
-    fn default() -> Self {
-        Self::FrostLight
-    }
 }
 
 impl<'de> Deserialize<'de> for ThemePreset {
@@ -30,33 +25,23 @@ impl<'de> Deserialize<'de> for ThemePreset {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BackendKind {
+    #[default]
     Auto,
     HlvmaxSerial,
     Ms9132,
     PreviewOnly,
 }
 
-impl Default for BackendKind {
-    fn default() -> Self {
-        Self::Auto
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Orientation {
+    #[default]
     Deg0,
     Deg90,
     Deg180,
     Deg270,
-}
-
-impl Default for Orientation {
-    fn default() -> Self {
-        Self::Deg0
-    }
 }
 
 impl Orientation {
@@ -100,17 +85,12 @@ impl<'de> Deserialize<'de> for Orientation {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Ms9132PixFmt {
+    #[default]
     Rgb888,
     Uyvy,
-}
-
-impl Default for Ms9132PixFmt {
-    fn default() -> Self {
-        Self::Rgb888
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,8 +155,10 @@ impl AppConfig {
                 }
             }
         }
-        if let Some(appdata) = dirs::config_dir() {
-            return appdata.join("MarsDisplay").join("config.toml");
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            return PathBuf::from(appdata)
+                .join("MarsDisplay")
+                .join("config.toml");
         }
         PathBuf::from("config.toml")
     }

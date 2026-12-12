@@ -32,11 +32,18 @@ pub fn encode_jpeg_420_into(
         .and_then(|p| p.checked_mul(4))
         .ok_or_else(|| "dimension overflow".to_string())?;
     if rgba.len() < expected {
-        return Err(format!("rgba buffer too small: {} < {}", rgba.len(), expected));
+        return Err(format!(
+            "rgba buffer too small: {} < {}",
+            rgba.len(),
+            expected
+        ));
     }
     let pixel_count = (width * height) as usize;
     rgb_scratch.resize(pixel_count * 3, 0);
-    for (src, dst) in rgba[..expected].chunks_exact(4).zip(rgb_scratch.chunks_exact_mut(3)) {
+    for (src, dst) in rgba[..expected]
+        .chunks_exact(4)
+        .zip(rgb_scratch.chunks_exact_mut(3))
+    {
         dst[0] = src[0];
         dst[1] = src[1];
         dst[2] = src[2];
@@ -88,7 +95,9 @@ pub fn list_hlvmax_ports() -> Vec<HlvmaxPortInfo> {
                     port_name: p.port_name,
                     vid: usb.vid,
                     pid: usb.pid,
-                    product: usb.product.unwrap_or_else(|| "HLVMAX USB Display".to_string()),
+                    product: usb
+                        .product
+                        .unwrap_or_else(|| "HLVMAX USB Display".to_string()),
                 });
             }
         }
@@ -146,10 +155,6 @@ impl DisplayBackend for HlvmaxSerialBackend {
         } else {
             "HLVMAX disconnesso".to_string()
         }
-    }
-
-    fn is_connected(&self) -> bool {
-        self.port.is_some()
     }
 
     fn update_runtime_config(&mut self, cfg: &crate::config::AppConfig) {

@@ -1,63 +1,86 @@
 pub mod background;
-pub mod glass;
-pub mod monitor;
+pub mod draw;
+pub mod icons;
+pub mod panel;
 pub mod text;
 pub mod theme;
 
 use crate::config::{AppConfig, Orientation};
 use crate::media::MediaSnapshot;
 use crate::render::background::CustomBackground;
-use crate::render::monitor::render_dashboard_frame;
 use crate::render::text::TextRenderer;
 use crate::render::theme::GlassTheme;
 use crate::telemetry::weather::WeatherSnapshot;
 use crate::telemetry::TelemetrySnapshot;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
+
+/// Tutto ciò che cambia lo strato fisso (sfondo + card): se resta uguale, lo strato si copia.
+#[derive(Clone, PartialEq)]
+struct ChromeKey {
+    width: u32,
+    height: u32,
+    theme: crate::config::ThemePreset,
+    custom_bg_hex: Option<String>,
+    custom_accent_hex: Option<String>,
+    background: Option<String>,
+    dim: u8,
+    show_fans: bool,
+}
+
+impl ChromeKey {
+    fn of(cfg: &AppConfig) -> Self {
+        Self {
+            width: cfg.width,
+            height: cfg.height,
+            theme: cfg.theme,
+            custom_bg_hex: cfg.custom_bg_hex.clone(),
+            custom_accent_hex: cfg.custom_accent_hex.clone(),
+            background: cfg.background_path.clone().filter(|p| !p.trim().is_empty()),
+            dim: cfg.background_dim,
+            show_fans: cfg.show_fans,
+        }
+    }
+}
 
 pub struct FrameRenderer {
     pub text: TextRenderer,
-    logical_pixmap: Pixmap,
-    rotated_buf: Vec<u8>,
-    started_at: Instant,
-    loaded_bg_key: Option<(String, u32, u32)>,
+    frame: Pixmap,
+    chrome: Option<Pixmap>,
+    chrome_key: Option<ChromeKey>,
     custom_bg: Option<CustomBackground>,
+    rotated: Vec<u8>,
+    started_at: Instant,
+    marquee: bool,
 }
 
 impl FrameRenderer {
     pub fn new(width: u32, height: u32) -> Self {
-        let logical_pixmap = Pixmap::new(width.max(1), height.max(1)).expect("pixmap");
         Self {
             text: TextRenderer::new(),
-            logical_pixmap,
-            rotated_buf: Vec::new(),
-            started_at: Instant::now(),
-            loaded_bg_key: None,
+            frame: Pixmap::new(width.max(1), height.max(1)).expect("pixmap"),
+            chrome: None,
+            chrome_key: None,
             custom_bg: None,
+            rotated: Vec::new(),
+            started_at: Instant::now(),
+            marquee: false,
         }
     }
 
-    fn sync_background(&mut self, cfg: &AppConfig) {
-        let target_key = cfg
-            .background_path
+    /// Fra quanto serve il prossimo frame per le animazioni (`None` = immagine ferma).
+    pub fn next_animation_in(&self) -> Option<Duration> {
+        let gif = self
+            .custom_bg
             .as_ref()
-            .filter(|s| !s.trim().is_empty())
-            .map(|p| (p.clone(), cfg.width, cfg.height));
-
-        if target_key != self.loaded_bg_key {
-            self.loaded_bg_key = target_key.clone();
-            self.custom_bg = target_key.and_then(|(path, w, h)| {
-                CustomBackground::load(Path::new(&path), w, h).ok()
-            });
+            .filter(|b| b.is_animated())
+            .map(|b| b.next_frame_in());
+        let marquee = self.marquee.then_some(Duration::from_millis(50)); // 20 fps
+        match (gif, marquee) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         }
-    }
-
-    pub fn has_animated_background(&self) -> bool {
-        self.custom_bg
-            .as_ref()
-            .map(|b| b.is_animated())
-            .unwrap_or(false)
     }
 
     pub fn render_panel(
@@ -67,49 +90,81 @@ impl FrameRenderer {
         media: &MediaSnapshot,
         weather: &WeatherSnapshot,
     ) -> (&[u8], u32, u32) {
-        if self.logical_pixmap.width() != cfg.width || self.logical_pixmap.height() != cfg.height {
-            self.logical_pixmap =
-                Pixmap::new(cfg.width.max(1), cfg.height.max(1)).expect("resize pixmap");
+        if self.frame.width() != cfg.width || self.frame.height() != cfg.height {
+            self.frame = Pixmap::new(cfg.width.max(1), cfg.height.max(1)).expect("pixmap");
         }
-        self.sync_background(cfg);
-
         let theme = GlassTheme::from_config(cfg);
-        let elapsed = self.started_at.elapsed().as_secs_f64();
-
-        {
-            let mut pm = self.logical_pixmap.as_mut();
-            render_dashboard_frame(
-                &mut pm,
-                &mut self.text,
-                &theme,
-                cfg,
-                tele,
-                media,
-                weather,
-                self.custom_bg.as_mut(),
-                elapsed,
-            );
+        let key = ChromeKey::of(cfg);
+        if self.chrome_key.as_ref() != Some(&key) {
+            self.rebuild_chrome(cfg, &theme, &key);
+            self.chrome_key = Some(key);
         }
 
-        let raw = self.logical_pixmap.data();
-        (raw, self.logical_pixmap.width(), self.logical_pixmap.height())
+        match (&mut self.custom_bg, &self.chrome) {
+            // GIF animata: le card vanno ridisegnate sopra ogni fotogramma
+            (Some(bg), _) if bg.is_animated() => {
+                bg.advance();
+                bg.draw_into(&mut self.frame.as_mut());
+                panel::draw_chrome(&mut self.frame.as_mut(), &mut self.text, &theme, cfg, false);
+            }
+            (_, Some(chrome)) => self.frame.data_mut().copy_from_slice(chrome.data()),
+            _ => {}
+        }
+
+        let elapsed = self.started_at.elapsed().as_secs_f64();
+        self.marquee = panel::draw_content(
+            &mut self.frame.as_mut(),
+            &mut self.text,
+            &theme,
+            cfg,
+            tele,
+            media,
+            weather,
+            elapsed,
+        );
+        (self.frame.data(), self.frame.width(), self.frame.height())
     }
 
-    pub fn rotated_for_hardware(&mut self, orientation: Orientation) -> (&[u8], u32, u32) {
-        let w = self.logical_pixmap.width();
-        let h = self.logical_pixmap.height();
-        let src = self.logical_pixmap.data();
-        if orientation == Orientation::Deg0 {
-            return (src, w, h);
+    fn rebuild_chrome(&mut self, cfg: &AppConfig, theme: &GlassTheme, key: &ChromeKey) {
+        self.custom_bg = key.background.as_ref().and_then(|p| {
+            CustomBackground::load(
+                Path::new(p),
+                cfg.width,
+                cfg.height,
+                theme.bg_top,
+                cfg.background_dim,
+            )
+            .ok()
+        });
+        let mut chrome = Pixmap::new(cfg.width.max(1), cfg.height.max(1)).expect("pixmap");
+        match &self.custom_bg {
+            Some(bg) if bg.is_animated() => {
+                self.chrome = None;
+                return;
+            }
+            Some(bg) => {
+                bg.draw_into(&mut chrome.as_mut());
+                panel::draw_chrome(&mut chrome.as_mut(), &mut self.text, theme, cfg, false);
+            }
+            None => panel::draw_chrome(&mut chrome.as_mut(), &mut self.text, theme, cfg, true),
         }
-        let (out_w, out_h) = rotate_rgba(src, w, h, orientation, &mut self.rotated_buf);
-        (&self.rotated_buf, out_w, out_h)
+        self.chrome = Some(chrome);
+    }
+
+    /// Ultimo frame ruotato per il pannello fisico.
+    pub fn rotated_for_hardware(&mut self, orientation: Orientation) -> (&[u8], u32, u32) {
+        let (w, h) = (self.frame.width(), self.frame.height());
+        if orientation == Orientation::Deg0 {
+            return (self.frame.data(), w, h);
+        }
+        let (ow, oh) = rotate_rgba(self.frame.data(), w, h, orientation, &mut self.rotated);
+        (&self.rotated, ow, oh)
     }
 
     pub fn save_png(&self, path: &Path) -> Result<(), String> {
-        self.logical_pixmap
+        self.frame
             .save_png(path)
-            .map_err(|e| format!("save_png failed: {e}"))
+            .map_err(|e| format!("save_png: {e}"))
     }
 }
 
@@ -125,11 +180,6 @@ pub fn rotate_rgba(
         Orientation::Deg90 | Orientation::Deg270 => (h, w),
     };
     dst.resize((out_w * out_h * 4) as usize, 0);
-    if orientation == Orientation::Deg0 {
-        dst.copy_from_slice(src);
-        return (out_w, out_h);
-    }
-
     for y in 0..h {
         for x in 0..w {
             let (nx, ny) = match orientation {
@@ -138,8 +188,7 @@ pub fn rotate_rgba(
                 Orientation::Deg180 => (w - 1 - x, h - 1 - y),
                 Orientation::Deg270 => (y, w - 1 - x),
             };
-            let si = ((y * w + x) * 4) as usize;
-            let di = ((ny * out_w + nx) * 4) as usize;
+            let (si, di) = (((y * w + x) * 4) as usize, ((ny * out_w + nx) * 4) as usize);
             dst[di..di + 4].copy_from_slice(&src[si..si + 4]);
         }
     }
@@ -152,11 +201,13 @@ mod tests {
     use crate::config::ThemePreset;
 
     #[test]
-    fn renders_all_four_themes_and_rotates() {
-        let mut renderer = FrameRenderer::new(360, 960);
-        let tele = TelemetrySnapshot::sample_demo();
-        let media = MediaSnapshot::sample_demo();
-        let weather = WeatherSnapshot::sample_demo();
+    fn renders_all_themes_and_rotates() {
+        let mut r = FrameRenderer::new(360, 960);
+        let (tele, media, weather) = (
+            TelemetrySnapshot::sample_demo(),
+            MediaSnapshot::sample_demo(),
+            WeatherSnapshot::sample_demo(),
+        );
         for theme in [
             ThemePreset::FrostLight,
             ThemePreset::MidnightGlass,
@@ -167,13 +218,20 @@ mod tests {
                 theme,
                 ..Default::default()
             };
-            let (buf, w, h) = renderer.render_panel(&cfg, &tele, &media, &weather);
-            assert_eq!((w, h), (360, 960));
-            assert_eq!(buf.len(), 360 * 960 * 4);
+            let (buf, w, h) = r.render_panel(&cfg, &tele, &media, &weather);
+            assert_eq!((w, h, buf.len()), (360, 960, 360 * 960 * 4));
         }
+        let (buf, w, h) = r.rotated_for_hardware(Orientation::Deg90);
+        assert_eq!((w, h, buf.len()), (960, 360, 960 * 360 * 4));
+    }
 
-        let (r90, rw, rh) = renderer.rotated_for_hardware(Orientation::Deg90);
-        assert_eq!((rw, rh), (960, 360));
-        assert_eq!(r90.len(), 960 * 360 * 4);
+    #[test]
+    fn rotation_maps_corners() {
+        // 2×1: pixel A a sinistra, B a destra → ruotato di 90° diventa 1×2 con A in alto
+        let src = [1, 0, 0, 255, 2, 0, 0, 255];
+        let mut dst = Vec::new();
+        let (w, h) = rotate_rgba(&src, 2, 1, Orientation::Deg90, &mut dst);
+        assert_eq!((w, h), (1, 2));
+        assert_eq!((dst[0], dst[4]), (1, 2));
     }
 }

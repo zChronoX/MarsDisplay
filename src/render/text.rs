@@ -1,14 +1,53 @@
+//! Testo con Google Sans Flex incorporato nell'eseguibile (licenza SIL OFL 1.1, vedi
+//! `assets/fonts/OFL.txt`): stesso font del DeskPanel MP157, cifre tabulari (i numeri non
+//! "ballano" quando cambiano) e nessun file letto da `C:\Windows\Fonts`.
+//! I font stanno nelle pagine di sola lettura dell'exe: non occupano memoria privata e sono
+//! condivisi tra pannello e finestra.
+
 use crate::render::theme::Rgba;
 use std::collections::HashMap;
-use std::fs;
+use std::sync::OnceLock;
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, PixmapMut, Transform};
 use ttf_parser::{Face, GlyphId, OutlineBuilder};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FontWeight {
+    /// ExtraLight 200: per i numeri grandi dei nuovi layout
+    #[allow(dead_code)]
+    Thin,
     Light,
     Regular,
-    Bold,
+    Medium,
+}
+
+static FONT_DATA: [&[u8]; 4] = [
+    include_bytes!("../../assets/fonts/GoogleSansFlex-ExtraLight.ttf"),
+    include_bytes!("../../assets/fonts/GoogleSansFlex-Light.ttf"),
+    include_bytes!("../../assets/fonts/GoogleSansFlex-Regular.ttf"),
+    include_bytes!("../../assets/fonts/GoogleSansFlex-Medium.ttf"),
+];
+
+struct FontFace {
+    face: Face<'static>,
+    ascent_per_em: f32,
+}
+
+fn face(weight: FontWeight) -> &'static FontFace {
+    static FACES: OnceLock<Vec<FontFace>> = OnceLock::new();
+    let faces = FACES.get_or_init(|| {
+        FONT_DATA
+            .iter()
+            .map(|data| {
+                let face = Face::parse(data, 0).expect("font incorporato valido");
+                let ascent_per_em = face.ascender() as f32 / face.units_per_em().max(1) as f32;
+                FontFace {
+                    face,
+                    ascent_per_em,
+                }
+            })
+            .collect()
+    });
+    &faces[weight as usize]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -67,42 +106,19 @@ impl OutlineBuilder for SkiaOutlineBuilder {
 }
 
 pub struct TextRenderer {
-    light_bytes: Vec<u8>,
-    regular_bytes: Vec<u8>,
-    bold_bytes: Vec<u8>,
     cache: HashMap<GlyphKey, (GlyphMetrics, Vec<u8>)>,
+}
+
+impl Default for TextRenderer {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl TextRenderer {
     pub fn new() -> Self {
-        let regular_bytes = load_font_bytes(&[
-            r"C:\Windows\Fonts\segoeui.ttf",
-            r"C:\Windows\Fonts\arial.ttf",
-        ]);
-        let light_bytes = load_font_bytes(&[
-            r"C:\Windows\Fonts\segoeuil.ttf",
-            r"C:\Windows\Fonts\segoeuisl.ttf",
-            r"C:\Windows\Fonts\segoeui.ttf",
-        ]);
-        let bold_bytes = load_font_bytes(&[
-            r"C:\Windows\Fonts\segoeuib.ttf",
-            r"C:\Windows\Fonts\arialbd.ttf",
-            r"C:\Windows\Fonts\segoeui.ttf",
-        ]);
-
         Self {
-            light_bytes,
-            regular_bytes,
-            bold_bytes,
             cache: HashMap::with_capacity(256),
-        }
-    }
-
-    fn font_bytes(&self, weight: FontWeight) -> &[u8] {
-        match weight {
-            FontWeight::Light => &self.light_bytes,
-            FontWeight::Regular => &self.regular_bytes,
-            FontWeight::Bold => &self.bold_bytes,
         }
     }
 
@@ -117,7 +133,7 @@ impl TextRenderer {
             if self.cache.len() > 2048 {
                 self.cache.clear();
             }
-            let raster = rasterize_glyph(self.font_bytes(weight), ch, size);
+            let raster = rasterize_glyph(&face(weight).face, ch, size);
             self.cache.insert(key, raster);
         }
         &self.cache[&key]
@@ -133,12 +149,7 @@ impl TextRenderer {
     }
 
     pub fn line_ascent(&self, weight: FontWeight, size: f32) -> f32 {
-        if let Ok(face) = Face::parse(self.font_bytes(weight), 0) {
-            let scale = size / face.units_per_em().max(1) as f32;
-            face.ascender() as f32 * scale
-        } else {
-            size * 0.8
-        }
+        face(weight).ascent_per_em * size
     }
 
     pub fn draw_text(
@@ -251,7 +262,13 @@ impl TextRenderer {
                             continue;
                         }
                         let idx = (dst_row + px as usize) * 4;
-                        blend_premul_pixel(&mut data[idx..idx + 4], color.r, color.g, color.b, alpha);
+                        blend_premul_pixel(
+                            &mut data[idx..idx + 4],
+                            color.r,
+                            color.g,
+                            color.b,
+                            alpha,
+                        );
                     }
                 }
             }
@@ -272,7 +289,7 @@ impl TextRenderer {
         color: Rgba,
         text: &str,
         time_secs: f64,
-    ) {
+    ) -> bool {
         let text_w = self.measure_width(weight, size, text);
         if text_w <= box_w {
             self.draw_text_clipped(
@@ -286,7 +303,7 @@ impl TextRenderer {
                 box_x,
                 box_x + box_w,
             );
-            return;
+            return false;
         }
         let gap = 48.0f32;
         let cycle = (text_w + gap) as f64;
@@ -326,24 +343,80 @@ impl TextRenderer {
                 box_x + box_w,
             );
         }
+        true
     }
 }
 
-fn rasterize_glyph(font_bytes: &[u8], ch: char, size: f32) -> (GlyphMetrics, Vec<u8>) {
-    let Ok(face) = Face::parse(font_bytes, 0) else {
-        return (
-            GlyphMetrics {
-                offset_x: 0,
-                offset_y: 0,
-                width: 0,
-                height: 0,
-                advance_width: size * 0.5,
-            },
-            Vec::new(),
-        );
+/// Frecce che Google Sans Flex non contiene: disegnate come vettori, con lo stesso spessore
+/// del tratto del font (prima comparivano come rettangoli vuoti).
+fn synthetic_arrow(ch: char, size: f32, stroke_w: f32) -> Option<(GlyphMetrics, Vec<u8>)> {
+    let (dx, dy): (f32, f32) = match ch {
+        '↑' => (0.0, -1.0),
+        '↓' => (0.0, 1.0),
+        '→' => (1.0, 0.0),
+        '←' => (-1.0, 0.0),
+        _ => return None,
     };
+    let half = size * 0.30;
+    let (cx, cy) = (size * 0.32, -size * 0.36);
+    let tip = (cx + dx * half, cy + dy * half);
+    let tail = (cx - dx * half, cy - dy * half);
+    let head = size * 0.2;
+    let (px, py) = (-dy, dx); // perpendicolare
+    let mut pb = PathBuilder::new();
+    pb.move_to(tail.0, tail.1);
+    pb.line_to(tip.0, tip.1);
+    pb.move_to(tip.0 - dx * head + px * head, tip.1 - dy * head + py * head);
+    pb.line_to(tip.0, tip.1);
+    pb.line_to(tip.0 - dx * head - px * head, tip.1 - dy * head - py * head);
+    let path = pb.finish()?;
+    let (min_x, min_y) = (
+        (cx - size * 0.32).floor() as i32 - 1,
+        (cy - size * 0.32).floor() as i32 - 1,
+    );
+    let dim = (size * 0.64).ceil() as u32 + 3;
+    let mut pm = Pixmap::new(dim, dim)?;
+    let mut paint = Paint::default();
+    paint.set_color(Color::WHITE);
+    paint.anti_alias = true;
+    let stroke = tiny_skia::Stroke {
+        width: stroke_w,
+        line_cap: tiny_skia::LineCap::Round,
+        line_join: tiny_skia::LineJoin::Round,
+        ..Default::default()
+    };
+    pm.stroke_path(
+        &path,
+        &paint,
+        &stroke,
+        Transform::from_translate(-min_x as f32, -min_y as f32),
+        None,
+    );
+    Some((
+        GlyphMetrics {
+            offset_x: min_x,
+            offset_y: min_y,
+            width: dim as usize,
+            height: dim as usize,
+            advance_width: size * 0.66,
+        },
+        pm.data().chunks_exact(4).map(|p| p[3]).collect(),
+    ))
+}
 
+fn rasterize_glyph(face: &Face<'_>, ch: char, size: f32) -> (GlyphMetrics, Vec<u8>) {
     let scale = size / face.units_per_em().max(1) as f32;
+    if face.glyph_index(ch).is_none() {
+        // Spessore del tratto stimato dalla larghezza della "l" del peso in uso
+        let stem = face
+            .glyph_index('l')
+            .and_then(|g| face.glyph_bounding_box(g))
+            .map(|b| (b.x_max - b.x_min) as f32 * scale)
+            .unwrap_or(size * 0.08);
+        if let Some(g) = synthetic_arrow(ch, size, stem.max(1.0)) {
+            return g;
+        }
+    }
     let gid = face.glyph_index(ch).unwrap_or(GlyphId(0));
     let advance_width = face.glyph_hor_advance(gid).unwrap_or(0) as f32 * scale;
 
@@ -445,13 +518,4 @@ fn blend_premul_pixel(dst: &mut [u8], sr: u8, sg: u8, sb: u8, sa: u8) {
     dst[1] = (sg_p + (dst[1] as u32 * inv + 127) / 255).min(255) as u8;
     dst[2] = (sb_p + (dst[2] as u32 * inv + 127) / 255).min(255) as u8;
     dst[3] = (a + (dst[3] as u32 * inv + 127) / 255).min(255) as u8;
-}
-
-fn load_font_bytes(candidates: &[&str]) -> Vec<u8> {
-    for path in candidates {
-        if let Ok(bytes) = fs::read(path) {
-            return bytes;
-        }
-    }
-    panic!("No suitable TTF font found in C:\\Windows\\Fonts");
 }

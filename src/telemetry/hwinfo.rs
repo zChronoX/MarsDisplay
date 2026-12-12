@@ -1,12 +1,3 @@
-use std::ffi::OsStr;
-use std::os::windows::ffi::OsStrExt;
-use windows::core::PCWSTR;
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
-use windows::Win32::System::Memory::{
-    MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, VirtualQuery, FILE_MAP_READ,
-    MEMORY_BASIC_INFORMATION,
-};
-
 const HWINFO_SIG: [u8; 4] = *b"HWiS";
 const HEADER_LEN: usize = 44;
 
@@ -73,12 +64,9 @@ fn read_f64_le(data: &[u8], offset: usize) -> Option<f64> {
     Some(f64::from_le_bytes(bytes))
 }
 
-fn read_cstr(slice: &[u8]) -> String {
-    let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
-    String::from_utf8_lossy(&slice[..end]).trim().to_string()
-}
-
-pub fn parse_hwinfo_bytes(data: &[u8]) -> Option<HwInfoData> {
+/// Interpreta la memoria condivisa di HWiNFO. Con `with_raw = false` (uso normale, una volta al
+/// secondo) non crea stringhe per le centinaia di letture: confronta direttamente i byte.
+pub fn parse_hwinfo_bytes(data: &[u8], with_raw: bool) -> Option<HwInfoData> {
     if data.len() < HEADER_LEN || data[0..4] != HWINFO_SIG {
         return None;
     }
@@ -98,170 +86,180 @@ pub fn parse_hwinfo_bytes(data: &[u8]) -> Option<HwInfoData> {
         return None;
     }
 
-    let mut sensor_names = Vec::with_capacity(sensor_count);
-    for i in 0..sensor_count {
-        let base = sensor_offset + i * sensor_size;
-        let elem = &data[base..base + sensor_size];
-        let orig = read_cstr(&elem[8..136]);
-        let user = read_cstr(&elem[136..264]);
-        sensor_names.push(if !user.is_empty() { user } else { orig });
-    }
+    // Nome del sensore (personalizzato se presente) e sue classificazioni, una volta per sensore
+    let sensors: Vec<(&[u8], bool, bool)> = (0..sensor_count)
+        .map(|i| {
+            let elem = &data[sensor_offset + i * sensor_size..][..sensor_size];
+            let user = cstr(&elem[136..264]);
+            let name = if user.is_empty() {
+                cstr(&elem[8..136])
+            } else {
+                user
+            };
+            let gpu = ["gpu", "geforce", "radeon", "rtx", "gtx", "rx "]
+                .iter()
+                .any(|k| has(name, k));
+            let cpu = !gpu
+                && ["cpu", "ryzen", "intel", "core", "enhanced", "dts"]
+                    .iter()
+                    .any(|k| has(name, k));
+            (name, gpu, cpu)
+        })
+        .collect();
 
     let mut out = HwInfoData::default();
-    let mut best_cpu_temp_score = i32::MIN;
-    let mut best_cpu_power_score = i32::MIN;
-    let mut best_gpu_temp_score = i32::MIN;
-    let mut cpu_clocks: Vec<f64> = Vec::new();
+    let (mut best_temp, mut best_power, mut best_gpu_temp) = (i32::MIN, i32::MIN, i32::MIN);
+    let (mut clock_sum, mut clock_n) = (0.0f64, 0u32);
 
     for i in 0..reading_count {
-        let base = reading_offset + i * reading_size;
-        let elem = &data[base..base + reading_size];
+        let elem = &data[reading_offset + i * reading_size..][..reading_size];
         let kind = ReadingType::from_u32(read_u32_le(elem, 0)?);
         let sensor_idx = read_u32_le(elem, 4)? as usize;
-        let label_orig = read_cstr(&elem[12..140]);
-        let label_user = read_cstr(&elem[140..268]);
-        let unit = read_cstr(&elem[268..284]);
         let value = read_f64_le(elem, 284)?;
         if !value.is_finite() {
             continue;
         }
-        let sensor_name = sensor_names
-            .get(sensor_idx)
-            .cloned()
-            .unwrap_or_else(|| "Sensor".to_string());
-        let label = if !label_user.is_empty() {
-            label_user
+        let user = cstr(&elem[140..268]);
+        let label = if user.is_empty() {
+            cstr(&elem[12..140])
         } else {
-            label_orig
+            user
         };
-
-        let s_low = sensor_name.to_ascii_lowercase();
-        let l_low = label.to_ascii_lowercase();
-        let is_gpu_sensor = s_low.contains("gpu")
-            || s_low.contains("geforce")
-            || s_low.contains("radeon")
-            || s_low.contains("rtx")
-            || s_low.contains("gtx")
-            || s_low.contains("rx ");
-        let is_cpu_sensor = !is_gpu_sensor
-            && (s_low.contains("cpu")
-                || s_low.contains("ryzen")
-                || s_low.contains("intel")
-                || s_low.contains("core")
-                || s_low.contains("enhanced")
-                || s_low.contains("dts")
-                || l_low.contains("cpu")
-                || l_low.contains("tctl")
-                || l_low.contains("core max")
-                || l_low.contains("ccd"));
+        let unit = cstr(&elem[268..284]);
+        let (sensor_name, is_gpu, sensor_cpu) = sensors
+            .get(sensor_idx)
+            .copied()
+            .unwrap_or((b"", false, false));
+        let is_cpu = !is_gpu
+            && (sensor_cpu
+                || ["cpu", "tctl", "core max", "ccd"]
+                    .iter()
+                    .any(|k| has(label, k)));
 
         match kind {
-            ReadingType::Temp => {
-                if is_cpu_sensor && (2.0..125.0).contains(&value) {
-                    let score = if l_low.contains("cpu package") || l_low.contains("tctl/tdie") {
-                        100
-                    } else if l_low.contains("cpu (tctl") || l_low.contains("cpu die") {
-                        90
-                    } else if l_low.contains("package") || l_low.contains("core max") || l_low.contains("core temperatures") {
-                        80
-                    } else if l_low.contains("ccd1") || l_low.contains("cpu") {
-                        60
-                    } else {
-                        15
-                    };
-                    if score > best_cpu_temp_score {
-                        best_cpu_temp_score = score;
-                        out.cpu_temp_c = Some(value as f32);
-                    }
-                } else if is_gpu_sensor && (2.0..120.0).contains(&value) {
-                    let score = if l_low == "gpu temperature" || l_low == "gpu temp" {
-                        100
-                    } else if l_low.contains("hot spot") || l_low.contains("hotspot") {
-                        20
-                    } else if l_low.contains("gpu") || l_low.contains("temp") {
-                        60
-                    } else {
-                        10
-                    };
-                    if score > best_gpu_temp_score {
-                        best_gpu_temp_score = score;
-                        out.gpu_temp_c = Some(value as f32);
-                        if out.gpu_name.is_none() {
-                            out.gpu_name = Some(clean_gpu_sensor_name(&sensor_name));
-                        }
-                    }
+            ReadingType::Temp if is_cpu && (2.0..125.0).contains(&value) => {
+                let score = if has(label, "cpu package") || has(label, "tctl/tdie") {
+                    100
+                } else if has(label, "cpu (tctl") || has(label, "cpu die") {
+                    90
+                } else if has(label, "package") || has(label, "core max") {
+                    80
+                } else if has(label, "ccd1") || has(label, "cpu") {
+                    60
+                } else {
+                    15
+                };
+                if score > best_temp {
+                    best_temp = score;
+                    out.cpu_temp_c = Some(value as f32);
                 }
             }
-            ReadingType::Power => {
-                if is_cpu_sensor && (0.0..1000.0).contains(&value) {
-                    let score = if l_low.contains("cpu package power") || l_low.contains("cpu ppt") {
-                        100
-                    } else if l_low.contains("package power") || l_low.contains("package/ring power") {
-                        85
-                    } else if l_low.contains("ia cores power") {
-                        60
-                    } else if l_low.contains("cpu") {
-                        40
-                    } else {
-                        10
-                    };
-                    if score > best_cpu_power_score {
-                        best_cpu_power_score = score;
-                        out.cpu_power_w = Some(value as f32);
-                    }
-                } else if is_gpu_sensor
-                    && (l_low.contains("gpu power") || l_low.contains("total board power") || l_low.contains("ppt"))
-                    && (0.0..1200.0).contains(&value)
-                {
-                    out.gpu_power_w = Some(value as f32);
-                }
-            }
-            ReadingType::Clock => {
-                if is_cpu_sensor && l_low.contains("core") && value > 200.0 && value < 9000.0 {
-                    cpu_clocks.push(value);
-                }
-            }
-            ReadingType::Usage => {
-                if is_gpu_sensor && (l_low.contains("gpu core load") || l_low.contains("gpu utilization")) {
-                    out.gpu_usage_pct = Some((value as f32).clamp(0.0, 100.0));
-                } else if is_gpu_sensor && l_low.contains("fan") && unit == "%" {
-                    out.gpu_fan_pct = Some(value.round().clamp(0.0, 100.0) as u32);
-                }
-            }
-            ReadingType::Fan => {
-                if value > 0.0 && value < 25000.0 {
-                    let rpm = value.round() as u32;
-                    if is_gpu_sensor && out.gpu_fan_rpm.is_none() {
-                        out.gpu_fan_rpm = Some(rpm);
-                    }
-                    if out.fans.len() < 6 {
-                        out.fans.push((shorten_fan_label(&label), rpm));
+            ReadingType::Temp if is_gpu && (2.0..120.0).contains(&value) => {
+                let score = if eq_ci(label, "gpu temperature") || eq_ci(label, "gpu temp") {
+                    100
+                } else if has(label, "hot spot") || has(label, "hotspot") {
+                    20
+                } else if has(label, "gpu") || has(label, "temp") {
+                    60
+                } else {
+                    10
+                };
+                if score > best_gpu_temp {
+                    best_gpu_temp = score;
+                    out.gpu_temp_c = Some(value as f32);
+                    if out.gpu_name.is_none() {
+                        out.gpu_name = Some(clean_gpu_sensor_name(&lossy(sensor_name)));
                     }
                 }
             }
-            ReadingType::Other => {
-                if is_gpu_sensor && l_low.contains("fan") && unit == "%" && out.gpu_fan_pct.is_none() {
-                    out.gpu_fan_pct = Some(value.round().clamp(0.0, 100.0) as u32);
+            ReadingType::Power if is_cpu && (0.0..1000.0).contains(&value) => {
+                let score = if has(label, "cpu package power") || has(label, "cpu ppt") {
+                    100
+                } else if has(label, "package power") || has(label, "package/ring power") {
+                    85
+                } else if has(label, "ia cores power") {
+                    60
+                } else if has(label, "cpu") {
+                    40
+                } else {
+                    10
+                };
+                if score > best_power {
+                    best_power = score;
+                    out.cpu_power_w = Some(value as f32);
+                }
+            }
+            ReadingType::Power
+                if is_gpu
+                    && (has(label, "gpu power")
+                        || has(label, "total board power")
+                        || has(label, "ppt"))
+                    && (0.0..1200.0).contains(&value) =>
+            {
+                out.gpu_power_w = Some(value as f32);
+            }
+            ReadingType::Clock
+                if is_cpu && has(label, "core") && value > 200.0 && value < 9000.0 =>
+            {
+                clock_sum += value;
+                clock_n += 1;
+            }
+            ReadingType::Usage
+                if is_gpu && (has(label, "gpu core load") || has(label, "gpu utilization")) =>
+            {
+                out.gpu_usage_pct = Some((value as f32).clamp(0.0, 100.0));
+            }
+            ReadingType::Usage | ReadingType::Other
+                if is_gpu && has(label, "fan") && unit == b"%" && out.gpu_fan_pct.is_none() =>
+            {
+                out.gpu_fan_pct = Some(value.round().clamp(0.0, 100.0) as u32);
+            }
+            ReadingType::Fan if value > 0.0 && value < 25000.0 => {
+                let rpm = value.round() as u32;
+                if is_gpu && out.gpu_fan_rpm.is_none() {
+                    out.gpu_fan_rpm = Some(rpm);
+                }
+                if out.fans.len() < 6 {
+                    out.fans.push((shorten_fan_label(&lossy(label)), rpm));
                 }
             }
             _ => {}
         }
 
-        out.raw_readings.push(HwInfoReading {
-            kind,
-            sensor_name,
-            label,
-            unit,
-            value,
-        });
+        if with_raw {
+            out.raw_readings.push(HwInfoReading {
+                kind,
+                sensor_name: lossy(sensor_name),
+                label: lossy(label),
+                unit: lossy(unit),
+                value,
+            });
+        }
     }
 
-    if !cpu_clocks.is_empty() {
-        let sum: f64 = cpu_clocks.iter().sum();
-        out.cpu_clock_mhz = Some((sum / cpu_clocks.len() as f64).round() as u32);
+    if clock_n > 0 {
+        out.cpu_clock_mhz = Some((clock_sum / clock_n as f64).round() as u32);
     }
-
     Some(out)
+}
+
+fn cstr(slice: &[u8]) -> &[u8] {
+    let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+    slice[..end].trim_ascii()
+}
+
+fn lossy(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+/// `hay` contiene `needle` (ASCII, maiuscole/minuscole indifferenti). `needle` è già minuscolo.
+fn has(hay: &[u8], needle: &str) -> bool {
+    let n = needle.as_bytes();
+    n.len() <= hay.len() && hay.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
+fn eq_ci(a: &[u8], b: &str) -> bool {
+    a.eq_ignore_ascii_case(b.as_bytes())
 }
 
 fn clean_gpu_sensor_name(name: &str) -> String {
@@ -286,54 +284,65 @@ fn shorten_fan_label(label: &str) -> String {
     }
 }
 
-fn open_mapping(name: &str) -> Option<HANDLE> {
-    let wide: Vec<u16> = OsStr::new(name)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let h = unsafe { OpenFileMappingW(FILE_MAP_READ.0, false, PCWSTR(wide.as_ptr())) }.ok()?;
-    if h.is_invalid() {
-        None
-    } else {
-        Some(h)
+#[cfg(windows)]
+pub use reader::read_hwinfo_shared_memory;
+
+/// Accesso alla memoria condivisa (solo Windows; il parser sopra è testabile ovunque).
+#[cfg(windows)]
+mod reader {
+    use super::{parse_hwinfo_bytes, HwInfoData, HEADER_LEN};
+    use crate::util::wide;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::Memory::{
+        MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, VirtualQuery, FILE_MAP_READ,
+        MEMORY_BASIC_INFORMATION,
+    };
+
+    fn open_mapping(name: &str) -> Option<HANDLE> {
+        let name = wide(name);
+        let h = unsafe { OpenFileMappingW(FILE_MAP_READ.0, false, PCWSTR(name.as_ptr())) }.ok()?;
+        if h.is_invalid() {
+            None
+        } else {
+            Some(h)
+        }
     }
-}
 
-pub fn read_hwinfo_shared_memory() -> Option<HwInfoData> {
-    let handle = open_mapping("Global\\HWiNFO_SENS_SM2")
-        .or_else(|| open_mapping("Local\\HWiNFO_SENS_SM2"))?;
+    pub fn read_hwinfo_shared_memory(with_raw: bool) -> Option<HwInfoData> {
+        let handle = open_mapping("Global\\HWiNFO_SENS_SM2")
+            .or_else(|| open_mapping("Local\\HWiNFO_SENS_SM2"))?;
 
-    let view = unsafe { MapViewOfFile(handle, FILE_MAP_READ, 0, 0, 0) };
-    if view.Value.is_null() {
+        let view = unsafe { MapViewOfFile(handle, FILE_MAP_READ, 0, 0, 0) };
+        if view.Value.is_null() {
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
+            return None;
+        }
+
+        let mut mbi = MEMORY_BASIC_INFORMATION::default();
+        let queried = unsafe {
+            VirtualQuery(
+                Some(view.Value),
+                &mut mbi,
+                std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        let region_size = if queried > 0 { mbi.RegionSize } else { 0 };
+        let parsed = if region_size >= HEADER_LEN {
+            let slice = unsafe { std::slice::from_raw_parts(view.Value as *const u8, region_size) };
+            parse_hwinfo_bytes(slice, with_raw)
+        } else {
+            None
+        };
+
         unsafe {
+            let _ = UnmapViewOfFile(view);
             let _ = CloseHandle(handle);
         }
-        return None;
+        parsed
     }
-
-    let mut mbi = MEMORY_BASIC_INFORMATION::default();
-    let queried = unsafe {
-        VirtualQuery(
-            Some(view.Value),
-            &mut mbi,
-            std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
-        )
-    };
-    let region_size = if queried > 0 { mbi.RegionSize } else { 0 };
-    let parsed = if region_size >= HEADER_LEN {
-        let slice = unsafe {
-            std::slice::from_raw_parts(view.Value as *const u8, region_size)
-        };
-        parse_hwinfo_bytes(slice)
-    } else {
-        None
-    };
-
-    unsafe {
-        let _ = UnmapViewOfFile(view);
-        let _ = CloseHandle(handle);
-    }
-    parsed
 }
 
 #[cfg(test)]
@@ -366,7 +375,10 @@ mod tests {
         buf[40..44].copy_from_slice(&(reading_count as u32).to_le_bytes());
 
         // Sensor 0: CPU
-        write_cstr(&mut buf[sensor_offset + 8..sensor_offset + 136], "CPU [#0]: AMD Ryzen 7");
+        write_cstr(
+            &mut buf[sensor_offset + 8..sensor_offset + 136],
+            "CPU [#0]: AMD Ryzen 7",
+        );
         // Sensor 1: GPU
         let s1 = sensor_offset + sensor_size;
         write_cstr(&mut buf[s1 + 8..s1 + 136], "GPU [#0]: NVIDIA RTX 4070");
@@ -403,7 +415,7 @@ mod tests {
         write_cstr(&mut buf[r3 + 268..r3 + 284], "RPM");
         buf[r3 + 284..r3 + 292].copy_from_slice(&1280.0f64.to_le_bytes());
 
-        let parsed = parse_hwinfo_bytes(&buf).expect("valid HWiNFO SM2");
+        let parsed = parse_hwinfo_bytes(&buf, false).expect("valid HWiNFO SM2");
         assert_eq!(parsed.cpu_temp_c, Some(54.5));
         assert_eq!(parsed.cpu_power_w, Some(68.2));
         assert_eq!(parsed.gpu_temp_c, Some(47.0));

@@ -1,24 +1,23 @@
 pub mod window;
 
+use crate::app::Shared;
 use crate::autostart;
 use crate::config::{AppConfig, ThemePreset};
 use crate::display::DisplayOutputHandle;
-use crate::media::MediaSnapshot;
-use crate::render::glass::{draw_circle, draw_pill, draw_rounded_rgba_image};
+use crate::render::draw::{draw_circle, draw_pill, draw_rounded_rgba_image};
 use crate::render::text::TextRenderer;
-use crate::render::FrameRenderer;
-use crate::telemetry::weather::{WeatherSnapshot, WeatherTrigger};
-use crate::telemetry::{HybridTelemetryCollector, TelemetrySnapshot};
+use crate::telemetry::weather::WeatherTrigger;
+use crate::telemetry::TelemetrySnapshot;
 use crate::ui::window::{
     render_desktop_window, DesktopUiState, HitTarget, PreviewRect, SliderKind, UiAction,
     DEFAULT_LOGICAL_H, DEFAULT_LOGICAL_W, MIN_LOGICAL_H, MIN_LOGICAL_W,
 };
+use crate::util::wide;
 use std::cell::RefCell;
-use std::ffi::OsStr;
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -29,37 +28,37 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, EndPaint,
     GetMonitorInfoW, InvalidateRect, MonitorFromWindow, StretchDIBits, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-    PAINTSTRUCT, SRCCOPY,
+    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
+    SRCCOPY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
+use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::Shell::{
-    ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
-    NOTIFYICONDATAW,
+    FOLDERID_Desktop, SHGetKnownFolderPath, ShellExecuteW, Shell_NotifyIconW, KF_FLAG_DEFAULT,
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
-    GetMessageW, GetWindowRect, IsZoomed, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
-    RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow,
-    SystemParametersInfoW, TrackPopupMenu, TranslateMessage, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW,
-    CW_USEDEFAULT, HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT,
-    HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, ICONINFO, IDC_ARROW, MF_CHECKED, MF_SEPARATOR,
-    MF_STRING, MF_UNCHECKED, MINMAXINFO, MSG, NCCALCSIZE_PARAMS, SPI_GETWORKAREA, SWP_FRAMECHANGED,
-    SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    WM_CHAR, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE,
-    WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONUP, WM_SIZE, WM_TIMER,
-    WM_USER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
-    WS_THICKFRAME, WS_VISIBLE,
+    AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
+    DestroyMenu, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW,
+    GetWindowRect, IsZoomed, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW,
+    SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    TrackPopupMenu, TranslateMessage, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, HICON,
+    HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
+    HTTOPRIGHT, ICONINFO, IDC_ARROW, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MINMAXINFO,
+    MSG, NCCALCSIZE_PARAMS, SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOZORDER, SW_MAXIMIZE,
+    SW_MINIMIZE, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_CHAR, WM_CLOSE,
+    WM_COMMAND, WM_DESTROY, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
+    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCALCSIZE,
+    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONUP, WM_SIZE, WM_TIMER, WM_USER, WNDCLASSW,
+    WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    WS_VISIBLE,
 };
 
 const WM_TRAY_ICON: u32 = WM_USER + 1;
@@ -75,33 +74,13 @@ const MENU_TOGGLE_FANS: usize = 1007;
 const MENU_PAUSE: usize = 1008;
 const MENU_EXIT: usize = 1009;
 
-fn wide(s: &str) -> Vec<u16> {
-    OsStr::new(s)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect()
-}
-
-struct SharedPanelState {
-    tele: TelemetrySnapshot,
-    panel_rgba: Vec<u8>,
-    panel_w: u32,
-    panel_h: u32,
-    frame_seq: u64,
-    tele_seq: u64,
-    save_png_req: Option<PathBuf>,
-    save_png_result: Option<Result<(), String>>,
-}
-
 struct AppRuntime {
     cfg: AppConfig,
-    cfg_shared: Arc<Mutex<AppConfig>>,
+    shared: Arc<Shared>,
     weather_trigger: Arc<WeatherTrigger>,
-    weather_shared: Arc<Mutex<WeatherSnapshot>>,
-    shared_panel: Arc<Mutex<SharedPanelState>>,
-    paused_flag: Arc<AtomicBool>,
-    ui_open_flag: Arc<AtomicBool>,
     display: DisplayOutputHandle,
+    autostart_on: bool,
+    preview: Vec<u8>,
 
     // Tray owner
     tray_hwnd: HWND,
@@ -132,45 +111,16 @@ thread_local! {
     static APP_STATE: RefCell<Option<AppRuntime>> = const { RefCell::new(None) };
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn run_app(
     initial_cfg: AppConfig,
-    cfg_shared: Arc<Mutex<AppConfig>>,
-    media_shared: Arc<Mutex<MediaSnapshot>>,
+    shared: Arc<Shared>,
     weather_trigger: Arc<WeatherTrigger>,
-    weather_shared: Arc<Mutex<WeatherSnapshot>>,
-    ping_shared: Arc<Mutex<Option<u32>>>,
     display: DisplayOutputHandle,
     start_minimized: bool,
 ) {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
-
-    let paused_flag = Arc::new(AtomicBool::new(false));
-    let ui_open_flag = Arc::new(AtomicBool::new(false));
-
-    let shared_panel = Arc::new(Mutex::new(SharedPanelState {
-        tele: TelemetrySnapshot::default(),
-        panel_rgba: vec![0; (initial_cfg.width * initial_cfg.height * 4) as usize],
-        panel_w: initial_cfg.width,
-        panel_h: initial_cfg.height,
-        frame_seq: 0,
-        tele_seq: 0,
-        save_png_req: None,
-        save_png_result: None,
-    }));
-
-    spawn_panel_worker(
-        Arc::clone(&cfg_shared),
-        Arc::clone(&media_shared),
-        Arc::clone(&weather_shared),
-        ping_shared,
-        Arc::clone(&shared_panel),
-        Arc::clone(&paused_flag),
-        Arc::clone(&ui_open_flag),
-        display.clone_handle(),
-    );
 
     let hinstance = unsafe { GetModuleHandleW(None).unwrap_or_default() };
     let tray_class = wide("MarsDisplayTrayClass");
@@ -221,13 +171,11 @@ pub fn run_app(
     let city_draft = initial_cfg.weather_city.clone();
     let runtime = AppRuntime {
         cfg: initial_cfg.clone(),
-        cfg_shared,
+        shared,
         weather_trigger,
-        weather_shared,
-        shared_panel,
-        paused_flag,
-        ui_open_flag,
         display,
+        autostart_on: autostart::is_enabled(),
+        preview: Vec::new(),
         tray_hwnd,
         tray_icon,
         ui_hwnd: None,
@@ -254,10 +202,6 @@ pub fn run_app(
         *cell.borrow_mut() = Some(runtime);
     });
 
-    unsafe {
-        SetTimer(tray_hwnd, TIMER_UI_POLL_ID, 66, None);
-    }
-
     if !start_minimized && !initial_cfg.start_minimized {
         open_or_focus_window();
     }
@@ -282,93 +226,6 @@ pub fn run_app(
     });
 }
 
-#[allow(clippy::too_many_arguments)]
-fn spawn_panel_worker(
-    cfg_shared: Arc<Mutex<AppConfig>>,
-    media_shared: Arc<Mutex<MediaSnapshot>>,
-    weather_shared: Arc<Mutex<WeatherSnapshot>>,
-    ping_shared: Arc<Mutex<Option<u32>>>,
-    shared_panel: Arc<Mutex<SharedPanelState>>,
-    paused_flag: Arc<AtomicBool>,
-    ui_open_flag: Arc<AtomicBool>,
-    display: DisplayOutputHandle,
-) {
-    std::thread::Builder::new()
-        .name("mars-panel-render".to_string())
-        .spawn(move || {
-            let mut collector = HybridTelemetryCollector::new().with_ping(ping_shared);
-            let mut last_tele = collector.sample();
-            let mut last_tele_at = Instant::now();
-            let mut tele_seq = 1u64;
-
-            let init_cfg = cfg_shared.lock().map(|g| g.clone()).unwrap_or_default();
-            let mut renderer = FrameRenderer::new(init_cfg.width, init_cfg.height);
-
-            loop {
-                let tick_start = Instant::now();
-                let cfg = cfg_shared.lock().map(|g| g.clone()).unwrap_or_default();
-
-                if last_tele_at.elapsed() >= Duration::from_secs(1) {
-                    last_tele = collector.sample();
-                    last_tele_at = Instant::now();
-                    tele_seq = tele_seq.wrapping_add(1);
-                }
-
-                let media = media_shared
-                    .lock()
-                    .map(|g| g.clone())
-                    .unwrap_or_default();
-                let weather = weather_shared
-                    .lock()
-                    .map(|g| g.clone())
-                    .unwrap_or_default();
-
-                if !paused_flag.load(Ordering::Relaxed) {
-                    let (rgba, w, h) = renderer.render_panel(&cfg, &last_tele, &media, &weather);
-                    if let Ok(mut sp) = shared_panel.lock() {
-                        sp.tele = last_tele.clone();
-                        sp.panel_w = w;
-                        sp.panel_h = h;
-                        sp.panel_rgba.resize(rgba.len(), 0);
-                        sp.panel_rgba.copy_from_slice(rgba);
-                        sp.frame_seq = sp.frame_seq.wrapping_add(1);
-                        sp.tele_seq = tele_seq;
-                        if let Some(save_path) = sp.save_png_req.take() {
-                            sp.save_png_result = Some(renderer.save_png(&save_path));
-                        }
-                    }
-                    if display.is_connected() {
-                        let (hw_rgba, hw_w, hw_h) = renderer.rotated_for_hardware(cfg.orientation);
-                        display.submit_frame(hw_w, hw_h, hw_rgba);
-                    }
-                } else if let Ok(mut sp) = shared_panel.lock() {
-                    sp.tele = last_tele.clone();
-                    sp.tele_seq = tele_seq;
-                }
-
-                // Target pace: USB connected -> cfg.fps; preview-only + window open -> 15 FPS (or cfg.fps if animated GIF);
-                // preview-only + minimized -> 1 FPS
-                let target_fps = if display.is_connected() {
-                    cfg.fps
-                } else if ui_open_flag.load(Ordering::Relaxed) {
-                    if renderer.has_animated_background() {
-                        cfg.fps.min(30)
-                    } else {
-                        12
-                    }
-                } else {
-                    1
-                };
-                let frame_budget = Duration::from_millis((1000 / target_fps.max(1)) as u64);
-                let spent = tick_start.elapsed();
-                if spent < frame_budget {
-                    std::thread::sleep(frame_budget - spent);
-                }
-            }
-        })
-        .ok();
-}
-
 fn on_ui_poll_tick() {
     APP_STATE.with(|cell| {
         let mut guard = cell.borrow_mut();
@@ -382,11 +239,17 @@ fn on_ui_poll_tick() {
             return;
         };
 
-        let (fseq, tseq, save_res) = rt
-            .shared_panel
-            .lock()
-            .map(|mut sp| (sp.frame_seq, sp.tele_seq, sp.save_png_result.take()))
-            .unwrap_or((rt.last_frame_seq, rt.last_tele_seq, None));
+        let (fseq, tseq) = {
+            let p = rt.shared.preview();
+            (p.seq, p.tele_seq)
+        };
+        let save_res = rt.shared.save_png.lock().ok().and_then(|mut g| {
+            if g.as_ref().is_some_and(|(_, r)| r.is_some()) {
+                g.take().and_then(|(_, r)| r)
+            } else {
+                None
+            }
+        });
 
         if let Some(res) = save_res {
             match res {
@@ -508,7 +371,13 @@ fn open_or_focus_window() {
             rt.ui_logical_h = init_lh;
             rt.ui_pixmap = tiny_skia::Pixmap::new(init_lw, init_lh);
             rt.ui_static_dirty = true;
-            rt.ui_open_flag.store(true, Ordering::Relaxed);
+            rt.shared.ui_open.store(true, Ordering::Relaxed);
+            rt.shared.wake();
+            // Il timer della finestra gira solo mentre è aperta (prima: 15 risvegli al secondo
+            // anche con l'app chiusa nella tray)
+            unsafe {
+                SetTimer(rt.tray_hwnd, TIMER_UI_POLL_ID, 66, None);
+            }
         }
     });
 }
@@ -522,7 +391,11 @@ fn close_window_to_tray() {
     }
     APP_STATE.with(|cell| {
         if let Some(rt) = cell.borrow_mut().as_mut() {
-            rt.ui_open_flag.store(false, Ordering::Relaxed);
+            rt.shared.ui_open.store(false, Ordering::Relaxed);
+            unsafe {
+                let _ = KillTimer(rt.tray_hwnd, TIMER_UI_POLL_ID);
+            }
+            rt.preview = Vec::new();
             rt.ui_pixmap = None;
             rt.ui_text = None;
             rt.ui_bgra_buf.clear();
@@ -539,9 +412,10 @@ fn close_window_to_tray() {
 
 fn pick_background_file(owner: HWND) -> Option<String> {
     let mut buf = vec![0u16; 512];
-    let filter: Vec<u16> = "Immagini e GIF\0*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif\0Tutti i file\0*.*\0\0"
-        .encode_utf16()
-        .collect();
+    let filter: Vec<u16> =
+        "Immagini e GIF\0*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif\0Tutti i file\0*.*\0\0"
+            .encode_utf16()
+            .collect();
     let title = wide("Seleziona sfondo immagine o GIF");
     let mut ofn = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
@@ -559,7 +433,11 @@ fn pick_background_file(owner: HWND) -> Option<String> {
         let s = std::ffi::OsString::from_wide(&buf[..len])
             .to_string_lossy()
             .to_string();
-        if s.is_empty() { None } else { Some(s) }
+        if s.is_empty() {
+            None
+        } else {
+            Some(s)
+        }
     } else {
         None
     }
@@ -636,35 +514,35 @@ fn handle_ui_action(action: UiAction) {
                 rt.ui_static_dirty = true;
             }
             UiAction::SavePng => {
-                let mut path = dirs::desktop_dir().unwrap_or_else(|| PathBuf::from("."));
-                let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
-                path.push(format!("MarsDisplay_{ts}.png"));
-                if let Ok(mut sp) = rt.shared_panel.lock() {
-                    sp.save_png_req = Some(path);
+                let t = crate::util::local_time();
+                let mut path = desktop_dir();
+                path.push(format!(
+                    "MarsDisplay_{:04}{:02}{:02}_{:02}{:02}{:02}.png",
+                    t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
+                ));
+                if let Ok(mut g) = rt.shared.save_png.lock() {
+                    *g = Some((path, None));
                 }
+                rt.shared.wake();
             }
             UiAction::ToggleShowFans => {
                 rt.cfg.show_fans = !rt.cfg.show_fans;
                 config_changed = true;
             }
             UiAction::ToggleAutostart => {
-                let target = !(rt.cfg.autostart || autostart::is_autostart_enabled());
-                if autostart::set_autostart(target).is_ok() {
-                    rt.cfg.autostart = target;
-                    config_changed = true;
+                let target = !rt.autostart_on;
+                match autostart::set(target) {
+                    Ok(()) => {
+                        rt.autostart_on = target;
+                        rt.cfg.autostart = target;
+                        config_changed = true;
+                    }
+                    Err(e) => rt.notice = Some((format!("Avvio automatico: {e}"), Instant::now())),
                 }
             }
             UiAction::ToggleStartMinimized => {
                 rt.cfg.start_minimized = !rt.cfg.start_minimized;
                 config_changed = true;
-            }
-            UiAction::ElevateAdmin => {
-                if crate::try_relaunch_elevated(&["--elevated-relaunch".to_string()]) {
-                    should_quit = true;
-                } else {
-                    rt.notice = Some(("Permesso Admin annullato".to_string(), Instant::now()));
-                    rt.ui_static_dirty = true;
-                }
             }
             UiAction::OpenConfigFile => {
                 if let Ok(path) = rt.cfg.save() {
@@ -686,10 +564,7 @@ fn handle_ui_action(action: UiAction) {
 
         if config_changed {
             let _ = rt.cfg.save();
-            if let Ok(mut g) = rt.cfg_shared.lock() {
-                *g = rt.cfg.clone();
-            }
-            rt.display.update_config(rt.cfg.clone());
+            rt.shared.set_config(rt.cfg.clone());
             rt.ui_static_dirty = true;
         }
         if let Some(hwnd) = rt.ui_hwnd {
@@ -705,10 +580,7 @@ fn handle_ui_action(action: UiAction) {
                 if let Some(rt) = cell.borrow_mut().as_mut() {
                     rt.cfg.background_path = Some(chosen);
                     let _ = rt.cfg.save();
-                    if let Ok(mut g) = rt.cfg_shared.lock() {
-                        *g = rt.cfg.clone();
-                    }
-                    rt.display.update_config(rt.cfg.clone());
+                    rt.shared.set_config(rt.cfg.clone());
                     rt.ui_static_dirty = true;
                     rt.notice = Some(("Sfondo aggiornato".to_string(), Instant::now()));
                     if let Some(hwnd) = rt.ui_hwnd {
@@ -757,7 +629,7 @@ fn show_tray_menu(hwnd: HWND) {
                 (
                     rt.cfg.theme,
                     rt.cfg.show_fans,
-                    rt.paused_flag.load(Ordering::Relaxed),
+                    rt.shared.paused.load(Ordering::Relaxed),
                     rt.cfg.weather_city.clone(),
                 )
             })
@@ -835,13 +707,26 @@ fn show_tray_menu(hwnd: HWND) {
         } else {
             "Metti in pausa"
         };
-        let _ = AppendMenuW(hmenu, MF_STRING, MENU_PAUSE, PCWSTR(wide(pause_label).as_ptr()));
+        let _ = AppendMenuW(
+            hmenu,
+            MF_STRING,
+            MENU_PAUSE,
+            PCWSTR(wide(pause_label).as_ptr()),
+        );
         let _ = AppendMenuW(hmenu, MF_STRING, MENU_EXIT, PCWSTR(wide("Esci").as_ptr()));
 
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         let _ = SetForegroundWindow(hwnd);
-        let _ = TrackPopupMenu(hmenu, TPM_LEFTALIGN | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd, None);
+        let _ = TrackPopupMenu(
+            hmenu,
+            TPM_LEFTALIGN | TPM_BOTTOMALIGN,
+            pt.x,
+            pt.y,
+            0,
+            hwnd,
+            None,
+        );
         let _ = PostMessageW(hwnd, 0, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(hmenu);
     }
@@ -889,8 +774,9 @@ unsafe extern "system" fn tray_wnd_proc(
                 MENU_PAUSE => {
                     APP_STATE.with(|cell| {
                         if let Some(rt) = cell.borrow_mut().as_mut() {
-                            let prev = rt.paused_flag.load(Ordering::Relaxed);
-                            rt.paused_flag.store(!prev, Ordering::Relaxed);
+                            let prev = rt.shared.paused.load(Ordering::Relaxed);
+                            rt.shared.paused.store(!prev, Ordering::Relaxed);
+                            rt.shared.wake();
                             rt.ui_static_dirty = true;
                         }
                     });
@@ -1142,7 +1028,12 @@ unsafe extern "system" fn ui_wnd_proc(
                 handle_ui_action(act);
             } else if pos.1 <= 56.0 && !IsZoomed(hwnd).as_bool() {
                 let _ = ReleaseCapture();
-                let _ = SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
+                let _ = SendMessageW(
+                    hwnd,
+                    WM_NCLBUTTONDOWN,
+                    WPARAM(HTCAPTION as usize),
+                    LPARAM(0),
+                );
             } else if unfocus_city {
                 let _ = InvalidateRect(hwnd, None, false);
             }
@@ -1230,27 +1121,15 @@ unsafe extern "system" fn ui_wnd_proc(
                     }
                 }
 
-                let (tele, pv_rgba, pv_w, pv_h, fseq) = rt
-                    .shared_panel
-                    .lock()
-                    .map(|sp| {
-                        (
-                            sp.tele.clone(),
-                            sp.panel_rgba.clone(),
-                            sp.panel_w,
-                            sp.panel_h,
-                            sp.frame_seq,
-                        )
-                    })
-                    .unwrap_or_else(|_| {
-                        (
-                            TelemetrySnapshot::default(),
-                            Vec::new(),
-                            rt.cfg.width,
-                            rt.cfg.height,
-                            0,
-                        )
-                    });
+                // Copia nel buffer della finestra, riusato (prima: una Vec nuova da 1,4 MB a ogni paint)
+                let (tele, pv_w, pv_h, fseq) = {
+                    let p = rt.shared.preview();
+                    rt.preview.clear();
+                    rt.preview.extend_from_slice(&p.rgba);
+                    let tele: TelemetrySnapshot = p.tele.clone();
+                    (tele, p.width, p.height, p.seq)
+                };
+                let pv_rgba = std::mem::take(&mut rt.preview);
 
                 let lw = rt.ui_logical_w.max(MIN_LOGICAL_W);
                 let lh = rt.ui_logical_h.max(MIN_LOGICAL_H);
@@ -1267,12 +1146,8 @@ unsafe extern "system" fn ui_wnd_proc(
 
                 if rt.ui_static_dirty || rt.ui_preview_rect.is_none() {
                     let disp = rt.display.status();
-                    let weather = rt
-                        .weather_shared
-                        .lock()
-                        .map(|g| g.clone())
-                        .unwrap_or_default();
-                    let paused = rt.paused_flag.load(Ordering::Relaxed);
+                    let weather = rt.shared.weather.get();
+                    let paused = rt.shared.paused.load(Ordering::Relaxed);
                     let notice_ref = rt.notice.as_ref().map(|(s, _)| s.as_str());
                     let text = rt.ui_text.get_or_insert_with(TextRenderer::new);
                     let state = DesktopUiState {
@@ -1289,6 +1164,7 @@ unsafe extern "system" fn ui_wnd_proc(
                         city_draft: &rt.city_draft,
                         city_focused: rt.city_focused,
                         notice: notice_ref,
+                        autostart_on: rt.autostart_on,
                     };
                     let out = render_desktop_window(&mut pm.as_mut(), text, &state);
                     rt.ui_hits = out.hits;
@@ -1366,12 +1242,27 @@ unsafe extern "system" fn ui_wnd_proc(
                     SRCCOPY,
                 );
                 rt.ui_pixmap = Some(pm);
+                rt.preview = pv_rgba;
             });
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+/// Cartella Desktop reale (anche se spostata su OneDrive).
+fn desktop_dir() -> PathBuf {
+    unsafe {
+        if let Ok(p) = SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None) {
+            let path = PathBuf::from(std::ffi::OsString::from_wide(p.as_wide()));
+            windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
+            return path;
+        }
+    }
+    std::env::var_os("USERPROFILE")
+        .map(|h| PathBuf::from(h).join("Desktop"))
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 fn add_tray_icon(hwnd: HWND, hicon: HICON) {
