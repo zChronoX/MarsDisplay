@@ -1,0 +1,457 @@
+use crate::render::theme::Rgba;
+use std::collections::HashMap;
+use std::fs;
+use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, PixmapMut, Transform};
+use ttf_parser::{Face, GlyphId, OutlineBuilder};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FontWeight {
+    Light,
+    Regular,
+    Bold,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct GlyphKey {
+    weight: FontWeight,
+    ch: char,
+    size_tenths: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct GlyphMetrics {
+    offset_x: i32,
+    offset_y: i32,
+    width: usize,
+    height: usize,
+    advance_width: f32,
+}
+
+struct SkiaOutlineBuilder {
+    pb: PathBuilder,
+    scale: f32,
+}
+
+impl OutlineBuilder for SkiaOutlineBuilder {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.pb.move_to(x * self.scale, -y * self.scale);
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.pb.line_to(x * self.scale, -y * self.scale);
+    }
+
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        self.pb.quad_to(
+            x1 * self.scale,
+            -y1 * self.scale,
+            x * self.scale,
+            -y * self.scale,
+        );
+    }
+
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        self.pb.cubic_to(
+            x1 * self.scale,
+            -y1 * self.scale,
+            x2 * self.scale,
+            -y2 * self.scale,
+            x * self.scale,
+            -y * self.scale,
+        );
+    }
+
+    fn close(&mut self) {
+        self.pb.close();
+    }
+}
+
+pub struct TextRenderer {
+    light_bytes: Vec<u8>,
+    regular_bytes: Vec<u8>,
+    bold_bytes: Vec<u8>,
+    cache: HashMap<GlyphKey, (GlyphMetrics, Vec<u8>)>,
+}
+
+impl TextRenderer {
+    pub fn new() -> Self {
+        let regular_bytes = load_font_bytes(&[
+            r"C:\Windows\Fonts\segoeui.ttf",
+            r"C:\Windows\Fonts\arial.ttf",
+        ]);
+        let light_bytes = load_font_bytes(&[
+            r"C:\Windows\Fonts\segoeuil.ttf",
+            r"C:\Windows\Fonts\segoeuisl.ttf",
+            r"C:\Windows\Fonts\segoeui.ttf",
+        ]);
+        let bold_bytes = load_font_bytes(&[
+            r"C:\Windows\Fonts\segoeuib.ttf",
+            r"C:\Windows\Fonts\arialbd.ttf",
+            r"C:\Windows\Fonts\segoeui.ttf",
+        ]);
+
+        Self {
+            light_bytes,
+            regular_bytes,
+            bold_bytes,
+            cache: HashMap::with_capacity(256),
+        }
+    }
+
+    fn font_bytes(&self, weight: FontWeight) -> &[u8] {
+        match weight {
+            FontWeight::Light => &self.light_bytes,
+            FontWeight::Regular => &self.regular_bytes,
+            FontWeight::Bold => &self.bold_bytes,
+        }
+    }
+
+    fn glyph(&mut self, weight: FontWeight, ch: char, size: f32) -> &(GlyphMetrics, Vec<u8>) {
+        let size_tenths = (size * 10.0).round().max(10.0) as u32;
+        let key = GlyphKey {
+            weight,
+            ch,
+            size_tenths,
+        };
+        if !self.cache.contains_key(&key) {
+            if self.cache.len() > 2048 {
+                self.cache.clear();
+            }
+            let raster = rasterize_glyph(self.font_bytes(weight), ch, size);
+            self.cache.insert(key, raster);
+        }
+        &self.cache[&key]
+    }
+
+    pub fn measure_width(&mut self, weight: FontWeight, size: f32, text: &str) -> f32 {
+        let mut x = 0.0f32;
+        for ch in text.chars() {
+            let (m, _) = self.glyph(weight, ch, size);
+            x += m.advance_width;
+        }
+        x
+    }
+
+    pub fn line_ascent(&self, weight: FontWeight, size: f32) -> f32 {
+        if let Ok(face) = Face::parse(self.font_bytes(weight), 0) {
+            let scale = size / face.units_per_em().max(1) as f32;
+            face.ascender() as f32 * scale
+        } else {
+            size * 0.8
+        }
+    }
+
+    pub fn draw_text(
+        &mut self,
+        pixmap: &mut PixmapMut<'_>,
+        weight: FontWeight,
+        size: f32,
+        x: f32,
+        top_y: f32,
+        color: Rgba,
+        text: &str,
+    ) {
+        self.draw_text_clipped(
+            pixmap,
+            weight,
+            size,
+            x,
+            top_y,
+            color,
+            text,
+            0.0,
+            pixmap.width() as f32,
+        );
+    }
+
+    pub fn draw_text_right(
+        &mut self,
+        pixmap: &mut PixmapMut<'_>,
+        weight: FontWeight,
+        size: f32,
+        right_x: f32,
+        top_y: f32,
+        color: Rgba,
+        text: &str,
+    ) {
+        let w = self.measure_width(weight, size, text);
+        self.draw_text(pixmap, weight, size, right_x - w, top_y, color, text);
+    }
+
+    pub fn draw_text_centered(
+        &mut self,
+        pixmap: &mut PixmapMut<'_>,
+        weight: FontWeight,
+        size: f32,
+        center_x: f32,
+        top_y: f32,
+        color: Rgba,
+        text: &str,
+    ) {
+        let w = self.measure_width(weight, size, text);
+        self.draw_text(pixmap, weight, size, center_x - w * 0.5, top_y, color, text);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text_clipped(
+        &mut self,
+        pixmap: &mut PixmapMut<'_>,
+        weight: FontWeight,
+        size: f32,
+        x: f32,
+        top_y: f32,
+        color: Rgba,
+        text: &str,
+        clip_left: f32,
+        clip_right: f32,
+    ) {
+        if color.a == 0 || text.is_empty() {
+            return;
+        }
+        let baseline_y = top_y + self.line_ascent(weight, size);
+        let pw = pixmap.width() as i32;
+        let ph = pixmap.height() as i32;
+        let min_x = (clip_left.floor() as i32).max(0);
+        let max_x = (clip_right.ceil() as i32).min(pw);
+        if min_x >= max_x {
+            return;
+        }
+
+        let mut cursor_x = x;
+        for ch in text.chars() {
+            let (metrics, bitmap) = {
+                let g = self.glyph(weight, ch, size);
+                (g.0, g.1.as_slice())
+            };
+            let gx0 = cursor_x.round() as i32 + metrics.offset_x;
+            let gy0 = baseline_y.round() as i32 + metrics.offset_y;
+            let gw = metrics.width as i32;
+            let gh = metrics.height as i32;
+
+            if gx0 + gw > min_x && gx0 < max_x && gy0 + gh > 0 && gy0 < ph && gw > 0 && gh > 0 {
+                let data = pixmap.data_mut();
+                for row in 0..gh {
+                    let py = gy0 + row;
+                    if py < 0 || py >= ph {
+                        continue;
+                    }
+                    let row_offset = (row * gw) as usize;
+                    let dst_row = (py * pw) as usize;
+                    for col in 0..gw {
+                        let px = gx0 + col;
+                        if px < min_x || px >= max_x {
+                            continue;
+                        }
+                        let cov = bitmap[row_offset + col as usize];
+                        if cov == 0 {
+                            continue;
+                        }
+                        let alpha = ((cov as u32 * color.a as u32) / 255) as u8;
+                        if alpha == 0 {
+                            continue;
+                        }
+                        let idx = (dst_row + px as usize) * 4;
+                        blend_premul_pixel(&mut data[idx..idx + 4], color.r, color.g, color.b, alpha);
+                    }
+                }
+            }
+
+            cursor_x += metrics.advance_width;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text_marquee(
+        &mut self,
+        pixmap: &mut PixmapMut<'_>,
+        weight: FontWeight,
+        size: f32,
+        box_x: f32,
+        top_y: f32,
+        box_w: f32,
+        color: Rgba,
+        text: &str,
+        time_secs: f64,
+    ) {
+        let text_w = self.measure_width(weight, size, text);
+        if text_w <= box_w {
+            self.draw_text_clipped(
+                pixmap,
+                weight,
+                size,
+                box_x,
+                top_y,
+                color,
+                text,
+                box_x,
+                box_x + box_w,
+            );
+            return;
+        }
+        let gap = 48.0f32;
+        let cycle = (text_w + gap) as f64;
+        let speed = 28.0f64;
+        let pause_secs = 2.0f64;
+        let scroll_secs = cycle / speed;
+        let total_secs = pause_secs + scroll_secs;
+        let phase = time_secs % total_secs;
+        let offset = if phase < pause_secs {
+            0.0f32
+        } else {
+            ((phase - pause_secs) * speed) as f32
+        };
+
+        self.draw_text_clipped(
+            pixmap,
+            weight,
+            size,
+            box_x - offset,
+            top_y,
+            color,
+            text,
+            box_x,
+            box_x + box_w,
+        );
+        let second_x = box_x - offset + text_w + gap;
+        if second_x < box_x + box_w {
+            self.draw_text_clipped(
+                pixmap,
+                weight,
+                size,
+                second_x,
+                top_y,
+                color,
+                text,
+                box_x,
+                box_x + box_w,
+            );
+        }
+    }
+}
+
+fn rasterize_glyph(font_bytes: &[u8], ch: char, size: f32) -> (GlyphMetrics, Vec<u8>) {
+    let Ok(face) = Face::parse(font_bytes, 0) else {
+        return (
+            GlyphMetrics {
+                offset_x: 0,
+                offset_y: 0,
+                width: 0,
+                height: 0,
+                advance_width: size * 0.5,
+            },
+            Vec::new(),
+        );
+    };
+
+    let scale = size / face.units_per_em().max(1) as f32;
+    let gid = face.glyph_index(ch).unwrap_or(GlyphId(0));
+    let advance_width = face.glyph_hor_advance(gid).unwrap_or(0) as f32 * scale;
+
+    let mut builder = SkiaOutlineBuilder {
+        pb: PathBuilder::new(),
+        scale,
+    };
+    let has_outline = face.outline_glyph(gid, &mut builder).is_some();
+    if !has_outline {
+        return (
+            GlyphMetrics {
+                offset_x: 0,
+                offset_y: 0,
+                width: 0,
+                height: 0,
+                advance_width,
+            },
+            Vec::new(),
+        );
+    }
+
+    let Some(path) = builder.pb.finish() else {
+        return (
+            GlyphMetrics {
+                offset_x: 0,
+                offset_y: 0,
+                width: 0,
+                height: 0,
+                advance_width,
+            },
+            Vec::new(),
+        );
+    };
+    let bounds = path.bounds();
+    if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
+        return (
+            GlyphMetrics {
+                offset_x: 0,
+                offset_y: 0,
+                width: 0,
+                height: 0,
+                advance_width,
+            },
+            Vec::new(),
+        );
+    }
+
+    let min_x = bounds.left().floor() as i32 - 1;
+    let min_y = bounds.top().floor() as i32 - 1;
+    let max_x = bounds.right().ceil() as i32 + 1;
+    let max_y = bounds.bottom().ceil() as i32 + 1;
+    let w = (max_x - min_x).max(1) as u32;
+    let h = (max_y - min_y).max(1) as u32;
+
+    let Some(mut pm) = Pixmap::new(w, h) else {
+        return (
+            GlyphMetrics {
+                offset_x: 0,
+                offset_y: 0,
+                width: 0,
+                height: 0,
+                advance_width,
+            },
+            Vec::new(),
+        );
+    };
+    let mut paint = Paint::default();
+    paint.set_color(Color::WHITE);
+    paint.anti_alias = true;
+    pm.fill_path(
+        &path,
+        &paint,
+        FillRule::Winding,
+        Transform::from_translate(-min_x as f32, -min_y as f32),
+        None,
+    );
+
+    let alpha: Vec<u8> = pm.data().chunks_exact(4).map(|px| px[3]).collect();
+    (
+        GlyphMetrics {
+            offset_x: min_x,
+            offset_y: min_y,
+            width: w as usize,
+            height: h as usize,
+            advance_width,
+        },
+        alpha,
+    )
+}
+
+#[inline]
+fn blend_premul_pixel(dst: &mut [u8], sr: u8, sg: u8, sb: u8, sa: u8) {
+    let a = sa as u32;
+    let inv = 255 - a;
+    let sr_p = (sr as u32 * a + 127) / 255;
+    let sg_p = (sg as u32 * a + 127) / 255;
+    let sb_p = (sb as u32 * a + 127) / 255;
+    dst[0] = (sr_p + (dst[0] as u32 * inv + 127) / 255).min(255) as u8;
+    dst[1] = (sg_p + (dst[1] as u32 * inv + 127) / 255).min(255) as u8;
+    dst[2] = (sb_p + (dst[2] as u32 * inv + 127) / 255).min(255) as u8;
+    dst[3] = (a + (dst[3] as u32 * inv + 127) / 255).min(255) as u8;
+}
+
+fn load_font_bytes(candidates: &[&str]) -> Vec<u8> {
+    for path in candidates {
+        if let Ok(bytes) = fs::read(path) {
+            return bytes;
+        }
+    }
+    panic!("No suitable TTF font found in C:\\Windows\\Fonts");
+}
