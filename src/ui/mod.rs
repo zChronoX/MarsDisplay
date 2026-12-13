@@ -1,3 +1,5 @@
+// Falso positivo di clippy su `thread_local!` con inizializzatore già `const`
+#![allow(clippy::missing_const_for_thread_local)]
 pub mod window;
 
 use crate::app::Shared;
@@ -6,8 +8,8 @@ use crate::config::{AppConfig, ThemePreset};
 use crate::display::DisplayOutputHandle;
 use crate::render::draw::{draw_rounded_rgba_image, round_rect};
 use crate::render::icons::draw_app_mark;
-use crate::render::theme::Rgba;
 use crate::render::text::TextRenderer;
+use crate::render::theme::Rgba;
 use crate::telemetry::weather::WeatherTrigger;
 use crate::telemetry::TelemetrySnapshot;
 use crate::ui::window::{
@@ -49,20 +51,23 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
     DestroyMenu, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW,
-    GetWindowRect, IsZoomed, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW,
-    SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW,
-    TrackPopupMenu, TranslateMessage, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, HICON,
-    HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
-    HTTOPRIGHT, ICONINFO, IDC_ARROW, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MINMAXINFO,
-    MSG, NCCALCSIZE_PARAMS, SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOZORDER, SW_MAXIMIZE,
-    SW_MINIMIZE, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_CHAR, WM_CLOSE,
-    WM_COMMAND, WM_DESTROY, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
-    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCALCSIZE,
-    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONUP, WM_SIZE, WM_TIMER, WM_USER, WNDCLASSW,
-    WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
-    WS_VISIBLE,
+    GetSystemMetrics, GetWindowRect, IsZoomed, KillTimer, LoadCursorW, LoadIconW, LoadImageW,
+    PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer,
+    SetWindowPos, ShowWindow, SystemParametersInfoW, TrackPopupMenu, TranslateMessage, CS_DBLCLKS,
+    CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
+    HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, ICONINFO, IDC_ARROW, IMAGE_ICON,
+    LR_DEFAULTCOLOR, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MINMAXINFO, MSG,
+    NCCALCSIZE_PARAMS, SM_CXSMICON, SM_CYSMICON, SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOZORDER,
+    SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_CHAR,
+    WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE,
+    WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONUP, WM_SIZE, WM_TIMER,
+    WM_USER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+    WS_THICKFRAME, WS_VISIBLE,
 };
 
+/// MAKEINTRESOURCE(1): l'icona dichiarata in assets/app.rc
+const APP_ICON_ID: PCWSTR = PCWSTR(std::ptr::without_provenance(1));
 const WM_TRAY_ICON: u32 = WM_USER + 1;
 const TIMER_UI_POLL_ID: usize = 1;
 
@@ -125,6 +130,8 @@ pub fn run_app(
     let tray_class = wide("MarsDisplayTrayClass");
     let ui_class = wide("MarsDisplayWindowClass");
     let cursor = unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() };
+    // Icona incorporata nell'exe (risorsa 1, vedi assets/app.rc); manca solo senza windres
+    let app_icon = unsafe { LoadIconW(hinstance, APP_ICON_ID).unwrap_or_default() };
 
     let wc_tray = WNDCLASSW {
         lpfnWndProc: Some(tray_wnd_proc),
@@ -137,6 +144,7 @@ pub fn run_app(
         lpfnWndProc: Some(ui_wnd_proc),
         hInstance: hinstance.into(),
         hCursor: cursor,
+        hIcon: app_icon,
         lpszClassName: PCWSTR(ui_class.as_ptr()),
         ..Default::default()
     };
@@ -164,7 +172,7 @@ pub fn run_app(
         .expect("create tray window")
     };
 
-    let tray_icon = create_tray_icon();
+    let tray_icon = load_small_app_icon(hinstance).unwrap_or_else(create_tray_icon);
     add_tray_icon(tray_hwnd, tray_icon);
 
     let city_draft = initial_cfg.weather_city.clone();
@@ -253,7 +261,7 @@ fn on_ui_poll_tick() {
         if let Some(res) = save_res {
             match res {
                 Ok(()) => {
-                    rt.notice = Some(("PNG salvato sul Desktop".to_string(), Instant::now()));
+                    rt.notice = Some((rt.cfg.lang().tr().png_saved.to_string(), Instant::now()));
                 }
                 Err(e) => {
                     rt.notice = Some((e, Instant::now()));
@@ -409,13 +417,15 @@ fn close_window_to_tray() {
     });
 }
 
-fn pick_background_file(owner: HWND) -> Option<String> {
+fn pick_background_file(owner: HWND, tr: &crate::i18n::Tr) -> Option<String> {
     let mut buf = vec![0u16; 512];
-    let filter: Vec<u16> =
-        "Immagini e GIF\0*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif\0Tutti i file\0*.*\0\0"
-            .encode_utf16()
-            .collect();
-    let title = wide("Seleziona sfondo immagine o GIF");
+    let filter: Vec<u16> = format!(
+        "{}\0*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif\0{}\0*.*\0\0",
+        tr.pick_images, tr.pick_all
+    )
+    .encode_utf16()
+    .collect();
+    let title = wide(tr.pick_title);
     let mut ofn = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: owner,
@@ -465,6 +475,10 @@ fn handle_ui_action(action: UiAction) {
                 rt.cfg.theme = t;
                 config_changed = true;
             }
+            UiAction::SetLanguage(l) => {
+                rt.cfg.language = Some(l);
+                config_changed = true;
+            }
             UiAction::PickBackground => {
                 pick_bg_hwnd = rt.ui_hwnd;
             }
@@ -486,7 +500,8 @@ fn handle_ui_action(action: UiAction) {
                 if !trimmed.is_empty() {
                     rt.cfg.weather_city = trimmed.clone();
                     rt.weather_trigger.set_city(&trimmed);
-                    rt.notice = Some((format!("Meteo: {trimmed}"), Instant::now()));
+                    let msg = format!("{}: {trimmed}", rt.cfg.lang().tr().weather_set);
+                    rt.notice = Some((msg, Instant::now()));
                     config_changed = true;
                 }
                 rt.ui_static_dirty = true;
@@ -509,7 +524,7 @@ fn handle_ui_action(action: UiAction) {
             }
             UiAction::ReconnectUsb => {
                 rt.display.request_reconnect();
-                rt.notice = Some(("Riconnessione USB...".to_string(), Instant::now()));
+                rt.notice = Some((rt.cfg.lang().tr().reconnecting.to_string(), Instant::now()));
                 rt.ui_static_dirty = true;
             }
             UiAction::SavePng => {
@@ -532,7 +547,10 @@ fn handle_ui_action(action: UiAction) {
                         rt.cfg.autostart = target;
                         config_changed = true;
                     }
-                    Err(e) => rt.notice = Some((format!("Avvio automatico: {e}"), Instant::now())),
+                    Err(e) => {
+                        let msg = format!("{}: {e}", rt.cfg.lang().tr().autostart_err);
+                        rt.notice = Some((msg, Instant::now()));
+                    }
                 }
             }
             UiAction::ToggleStartMinimized => {
@@ -570,14 +588,20 @@ fn handle_ui_action(action: UiAction) {
     });
 
     if let Some(owner) = pick_bg_hwnd {
-        if let Some(chosen) = pick_background_file(owner) {
+        let lang = APP_STATE.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .map(|rt| rt.cfg.lang())
+                .unwrap_or(crate::i18n::Lang::It)
+        });
+        if let Some(chosen) = pick_background_file(owner, lang.tr()) {
             APP_STATE.with(|cell| {
                 if let Some(rt) = cell.borrow_mut().as_mut() {
                     rt.cfg.background_path = Some(chosen);
                     let _ = rt.cfg.save();
                     rt.shared.set_config(rt.cfg.clone());
                     rt.ui_static_dirty = true;
-                    rt.notice = Some(("Sfondo aggiornato".to_string(), Instant::now()));
+                    rt.notice = Some((rt.cfg.lang().tr().bg_updated.to_string(), Instant::now()));
                     if let Some(hwnd) = rt.ui_hwnd {
                         unsafe {
                             let _ = InvalidateRect(hwnd, None, false);
@@ -617,7 +641,7 @@ fn show_tray_menu(hwnd: HWND) {
     let Ok(hmenu) = (unsafe { CreatePopupMenu() }) else {
         return;
     };
-    let (theme, paused, city) = APP_STATE.with(|cell| {
+    let (theme, paused, city, lang) = APP_STATE.with(|cell| {
         cell.borrow()
             .as_ref()
             .map(|rt| {
@@ -625,19 +649,26 @@ fn show_tray_menu(hwnd: HWND) {
                     rt.cfg.theme,
                     rt.shared.paused.load(Ordering::Relaxed),
                     rt.cfg.weather_city.clone(),
+                    rt.cfg.lang(),
                 )
             })
-            .unwrap_or((ThemePreset::Dark, false, "Milano".to_string()))
+            .unwrap_or((
+                ThemePreset::Dark,
+                false,
+                String::new(),
+                crate::i18n::Lang::It,
+            ))
     });
+    let tr = lang.tr();
 
     unsafe {
         let _ = AppendMenuW(
             hmenu,
             MF_STRING,
             MENU_OPEN,
-            PCWSTR(wide("Apri Anteprima e Impostazioni").as_ptr()),
+            PCWSTR(wide(tr.menu_open).as_ptr()),
         );
-        let weather_lbl = format!("Imposta Località Meteo ({city})");
+        let weather_lbl = format!("{} ({city})", tr.menu_weather);
         let _ = AppendMenuW(
             hmenu,
             MF_STRING,
@@ -645,23 +676,23 @@ fn show_tray_menu(hwnd: HWND) {
             PCWSTR(wide(&weather_lbl).as_ptr()),
         );
         let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, None);
-        for (preset, id) in [
-            (ThemePreset::Dark, MENU_THEME_DARK),
-            (ThemePreset::Light, MENU_THEME_LIGHT),
+        for (preset, id, name) in [
+            (ThemePreset::Dark, MENU_THEME_DARK, tr.dark),
+            (ThemePreset::Light, MENU_THEME_LIGHT, tr.light),
         ] {
             let check = if theme == preset {
                 MF_CHECKED
             } else {
                 MF_UNCHECKED
             };
-            let lbl = wide(&format!("Tema: {}", preset.label()));
+            let lbl = wide(&format!("{}: {name}", tr.theme));
             let _ = AppendMenuW(hmenu, MF_STRING | check, id, PCWSTR(lbl.as_ptr()));
         }
         let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, None);
         let pause_label = if paused {
-            "Riprendi streaming"
+            tr.menu_resume
         } else {
-            "Metti in pausa"
+            tr.menu_pause
         };
         let _ = AppendMenuW(
             hmenu,
@@ -669,7 +700,7 @@ fn show_tray_menu(hwnd: HWND) {
             MENU_PAUSE,
             PCWSTR(wide(pause_label).as_ptr()),
         );
-        let _ = AppendMenuW(hmenu, MF_STRING, MENU_EXIT, PCWSTR(wide("Esci").as_ptr()));
+        let _ = AppendMenuW(hmenu, MF_STRING, MENU_EXIT, PCWSTR(wide(tr.quit).as_ptr()));
 
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
@@ -1222,7 +1253,7 @@ fn add_tray_icon(hwnd: HWND, hicon: HICON) {
         hIcon: hicon,
         ..Default::default()
     };
-    let tip = wide("MarsDisplay · pannello del case");
+    let tip = wide("MarsDisplay");
     let copy_len = tip.len().min(nid.szTip.len() - 1);
     nid.szTip[..copy_len].copy_from_slice(&tip[..copy_len]);
     unsafe {
@@ -1242,12 +1273,32 @@ fn remove_tray_icon(hwnd: HWND) {
     }
 }
 
-/// Icona della tray: il marchio dell'app (un piccolo gauge) su un quadrato scuro.
+/// Icona dell'exe nella misura della tray, se l'exe ne ha una.
+fn load_small_app_icon(hinstance: windows::Win32::Foundation::HMODULE) -> Option<HICON> {
+    unsafe {
+        let cx = GetSystemMetrics(SM_CXSMICON);
+        let cy = GetSystemMetrics(SM_CYSMICON);
+        LoadImageW(hinstance, APP_ICON_ID, IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR)
+            .ok()
+            .map(|h| HICON(h.0))
+            .filter(|h| !h.is_invalid())
+    }
+}
+
+/// Icona della tray disegnata al volo: il marchio dell'app (un piccolo gauge) su un quadrato scuro.
 fn create_tray_icon() -> HICON {
     let size = 32u32;
     let mut pm = tiny_skia::Pixmap::new(size, size).expect("tray icon pixmap");
     let mut mut_pm = pm.as_mut();
-    round_rect(&mut mut_pm, 1.0, 1.0, 30.0, 30.0, 7.0, Rgba::rgb(0x11, 0x13, 0x16));
+    round_rect(
+        &mut mut_pm,
+        1.0,
+        1.0,
+        30.0,
+        30.0,
+        7.0,
+        Rgba::rgb(0x11, 0x13, 0x16),
+    );
     draw_app_mark(
         &mut mut_pm,
         16.0,

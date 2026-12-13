@@ -22,6 +22,7 @@ struct ChromeKey {
     width: u32,
     height: u32,
     theme: crate::config::ThemePreset,
+    lang: crate::i18n::Lang,
     background: Option<String>,
     dim: u8,
 }
@@ -32,6 +33,7 @@ impl ChromeKey {
             width: cfg.width,
             height: cfg.height,
             theme: cfg.theme,
+            lang: cfg.lang(),
             background: cfg.background_path.clone().filter(|p| !p.trim().is_empty()),
             dim: cfg.background_dim,
         }
@@ -99,7 +101,13 @@ impl FrameRenderer {
             (Some(bg), _) if bg.is_animated() => {
                 bg.advance();
                 bg.draw_into(&mut self.frame.as_mut());
-                panel::draw_chrome(&mut self.frame.as_mut(), &mut self.text, &palette, false);
+                panel::draw_chrome(
+                    &mut self.frame.as_mut(),
+                    &mut self.text,
+                    &palette,
+                    cfg.lang(),
+                    false,
+                );
             }
             (_, Some(chrome)) => self.frame.data_mut().copy_from_slice(chrome.data()),
             _ => {}
@@ -110,6 +118,7 @@ impl FrameRenderer {
             &mut self.frame.as_mut(),
             &mut self.text,
             &palette,
+            cfg.lang(),
             tele,
             media,
             weather,
@@ -137,9 +146,21 @@ impl FrameRenderer {
             }
             Some(bg) => {
                 bg.draw_into(&mut chrome.as_mut());
-                panel::draw_chrome(&mut chrome.as_mut(), &mut self.text, palette, false);
+                panel::draw_chrome(
+                    &mut chrome.as_mut(),
+                    &mut self.text,
+                    palette,
+                    key.lang,
+                    false,
+                );
             }
-            None => panel::draw_chrome(&mut chrome.as_mut(), &mut self.text, palette, true),
+            None => panel::draw_chrome(
+                &mut chrome.as_mut(),
+                &mut self.text,
+                palette,
+                key.lang,
+                true,
+            ),
         }
         self.chrome = Some(chrome);
     }

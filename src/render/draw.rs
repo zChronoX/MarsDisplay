@@ -46,7 +46,13 @@ pub fn fill_rect(pm: &mut PixmapMut<'_>, x: f32, y: f32, w: f32, h: f32, c: Rgba
 
 pub fn round_rect(pm: &mut PixmapMut<'_>, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba) {
     if let Some(path) = rounded_rect_path(x, y, w, h, r) {
-        pm.fill_path(&path, &paint(c), FillRule::Winding, Transform::identity(), None);
+        pm.fill_path(
+            &path,
+            &paint(c),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
     }
 }
 
@@ -99,7 +105,15 @@ pub fn stroke_arc(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn stroke_line(pm: &mut PixmapMut<'_>, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, c: Rgba) {
+pub fn stroke_line(
+    pm: &mut PixmapMut<'_>,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    width: f32,
+    c: Rgba,
+) {
     let mut pb = PathBuilder::new();
     pb.move_to(x0, y0);
     pb.line_to(x1, y1);
@@ -115,7 +129,13 @@ pub fn stroke_line(pm: &mut PixmapMut<'_>, x0: f32, y0: f32, x1: f32, y1: f32, w
 
 pub fn draw_circle(pixmap: &mut PixmapMut<'_>, cx: f32, cy: f32, r: f32, fill: Rgba) {
     if let Some(path) = PathBuilder::from_circle(cx, cy, r) {
-        pixmap.fill_path(&path, &paint(fill), FillRule::Winding, Transform::identity(), None);
+        pixmap.fill_path(
+            &path,
+            &paint(fill),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
     }
 }
 

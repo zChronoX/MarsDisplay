@@ -1,5 +1,6 @@
 //! Dati meteo e lettura delle risposte di Open-Meteo (senza dipendenze da Windows).
 
+use crate::i18n::Sky;
 use std::sync::{Arc, Condvar, Mutex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,7 +20,7 @@ pub struct WeatherSnapshot {
     pub temp_c: Option<f32>,
     pub min_c: Option<f32>,
     pub max_c: Option<f32>,
-    pub condition: String,
+    pub sky: Sky,
     pub icon: WeatherIcon,
     pub ok: bool,
 }
@@ -31,7 +32,7 @@ impl Default for WeatherSnapshot {
             temp_c: None,
             min_c: None,
             max_c: None,
-            condition: "Caricamento…".to_string(),
+            sky: Sky::Loading,
             icon: WeatherIcon::PartlyCloudy,
             ok: false,
         }
@@ -45,7 +46,7 @@ impl WeatherSnapshot {
             temp_c: Some(18.0),
             min_c: Some(11.0),
             max_c: Some(21.0),
-            condition: "Sereno".to_string(),
+            sky: Sky::Clear,
             icon: WeatherIcon::Sun,
             ok: true,
         }
@@ -105,28 +106,29 @@ pub fn parse_open_meteo_forecast_json(
         .and_then(|v| v.as_f64())
         .map(|f| f as f32);
 
-    let (condition, icon) = wmo_code_to_italian(code);
+    let (sky, icon) = wmo_code(code);
     Ok(WeatherSnapshot {
         city: city_name.to_string(),
         temp_c,
         min_c,
         max_c,
-        condition: condition.to_string(),
+        sky,
         icon,
         ok: temp_c.is_some(),
     })
 }
 
-fn wmo_code_to_italian(code: u32) -> (&'static str, WeatherIcon) {
+/// Codici meteo WMO usati da Open-Meteo.
+fn wmo_code(code: u32) -> (Sky, WeatherIcon) {
     match code {
-        0 => ("Sereno", WeatherIcon::Sun),
-        1 | 2 => ("Poco nuvoloso", WeatherIcon::PartlyCloudy),
-        3 => ("Nuvoloso", WeatherIcon::Cloud),
-        45 | 48 => ("Nebbia", WeatherIcon::Fog),
-        51..=67 | 80..=82 => ("Pioggia", WeatherIcon::Rain),
-        71..=77 | 85 | 86 => ("Neve", WeatherIcon::Snow),
-        95..=99 => ("Temporale", WeatherIcon::Storm),
-        _ => ("Variabile", WeatherIcon::PartlyCloudy),
+        0 => (Sky::Clear, WeatherIcon::Sun),
+        1 | 2 => (Sky::PartlyCloudy, WeatherIcon::PartlyCloudy),
+        3 => (Sky::Cloudy, WeatherIcon::Cloud),
+        45 | 48 => (Sky::Fog, WeatherIcon::Fog),
+        51..=67 | 80..=82 => (Sky::Rain, WeatherIcon::Rain),
+        71..=77 | 85 | 86 => (Sky::Snow, WeatherIcon::Snow),
+        95..=99 => (Sky::Storm, WeatherIcon::Storm),
+        _ => (Sky::Variable, WeatherIcon::PartlyCloudy),
     }
 }
 
@@ -157,7 +159,7 @@ mod tests {
         assert_eq!(parsed.temp_c, Some(19.4));
         assert_eq!(parsed.min_c, Some(10.8));
         assert_eq!(parsed.max_c, Some(22.1));
-        assert_eq!(parsed.condition, "Poco nuvoloso");
+        assert_eq!(parsed.sky, Sky::PartlyCloudy);
         assert_eq!(parsed.icon, WeatherIcon::PartlyCloudy);
         assert!(parsed.ok);
     }

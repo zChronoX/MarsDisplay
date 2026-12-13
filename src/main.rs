@@ -6,6 +6,7 @@ mod app;
 mod autostart;
 mod config;
 mod display;
+mod i18n;
 mod media;
 mod render;
 mod telemetry;
@@ -19,6 +20,7 @@ use crate::display::ms9132::{
     build_ms9132_rgb_frame, build_ms9132_uyvy_frame, find_libusb0_path, list_ms9132_devices,
 };
 use crate::display::{DisplayOutputHandle, DisplayStatus};
+use crate::i18n::Lang;
 use crate::media::MediaSnapshot;
 use crate::render::FrameRenderer;
 use crate::telemetry::weather::{WeatherSnapshot, WeatherTrigger};
@@ -35,6 +37,18 @@ use windows::Win32::System::Threading::CreateMutexW;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // L'exe senza console (gui-subsystem) scrive nel terminale da cui è stato lanciato,
+    // così --sensors, --help e gli altri comandi funzionano anche con la build finale.
+    #[cfg(feature = "gui-subsystem")]
+    if args
+        .iter()
+        .any(|a| a.starts_with("--") && a != "--minimized")
+    {
+        use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+        unsafe {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
     if let Err(code) = run(&args) {
         std::process::exit(code);
     }
@@ -73,7 +87,7 @@ fn run(args: &[String]) -> CliResult {
     let name = wide("Local\\MarsDisplaySingleInstanceMutex");
     let mutex = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) }.ok();
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        eprintln!("MarsDisplay è già in esecuzione nella tray.");
+        eprintln!("MarsDisplay is already running in the tray.");
         return Ok(());
     }
 
@@ -108,8 +122,17 @@ fn parse_theme(args: &[String], default: ThemePreset) -> ThemePreset {
     }
 }
 
+/// `--lang it|en` per gli snapshot; senza, vale la lingua della config.
+fn apply_lang(args: &[String], cfg: &mut AppConfig) {
+    match flag_value(args, "--lang").as_deref() {
+        Some("it") => cfg.language = Some(Lang::It),
+        Some("en") => cfg.language = Some(Lang::En),
+        _ => {}
+    }
+}
+
 fn fail(msg: impl std::fmt::Display, code: i32) -> i32 {
-    eprintln!("errore: {msg}");
+    eprintln!("error: {msg}");
     code
 }
 
@@ -121,13 +144,13 @@ fn cmd_sensors() {
             a.cpu_temp_c, a.cpu_power_w, a.gpu_temp_c, a.gpu_usage_pct
         ),
         None => println!(
-            "MSI Afterburner: non disponibile (aprilo e attiva \"CPU temperature\" e \"CPU power\" in Impostazioni > Monitoraggio)"
+            "MSI Afterburner: not available (open it and enable \"CPU temperature\" and \"CPU power\" in Settings > Monitoring)"
         ),
     }
     match hwinfo::read_hwinfo_shared_memory(true) {
         Some(h) => {
             println!(
-                "HWiNFO: {} letture | CPU {:?} °C, {:?} W | ventole {:?}",
+                "HWiNFO: {} readings | CPU {:?} °C, {:?} W | fans {:?}",
                 h.raw_readings.len(),
                 h.cpu_temp_c,
                 h.cpu_power_w,
@@ -140,14 +163,14 @@ fn cmd_sensors() {
                 );
             }
         }
-        None => println!("HWiNFO: non attivo (serve \"Shared Memory Support\" nelle impostazioni)"),
+        None => println!("HWiNFO: not running (enable \"Shared Memory Support\" in its settings)"),
     }
     let mut c = TelemetryCollector::new(None);
     std::thread::sleep(Duration::from_millis(1000));
     let s = c.sample();
     let hw = &s.hw;
     println!(
-        "Hardware -> CPU {} ({}) | scheda madre {} (chipset {}) | RAM {} {} GB in {} moduli | GPU {} {}",
+        "Hardware -> CPU {} ({}) | motherboard {} (chipset {}) | RAM {} {} GB in {} modules | GPU {} {}",
         hw.cpu_name,
         hw.cores_label(),
         hw.board.as_deref().unwrap_or("?"),
@@ -159,7 +182,7 @@ fn cmd_sensors() {
         hw.gpu_bus.as_deref().unwrap_or("")
     );
     println!(
-        "Pannello -> CPU {:.0}% {:?} MHz {:?} °C {:?} W (fonte: {}) | GPU {} {:?}% {:?} °C",
+        "Panel -> CPU {:.0}% {:?} MHz {:?} °C {:?} W (source: {}) | GPU {} {:?}% {:?} °C",
         s.cpu_usage_pct,
         s.cpu_freq_mhz,
         s.cpu_temp_c,
@@ -170,7 +193,7 @@ fn cmd_sensors() {
         s.gpu_temp_c
     );
     println!(
-        "RAM {:.1}/{:.0} GB | C: {:.0}% | rete ↓{:.0} ↑{:.0} KB/s | RAM app {:.1} MB",
+        "RAM {:.1}/{:.0} GB | C: {:.0}% | network ↓{:.0} ↑{:.0} KB/s | app RAM {:.1} MB",
         s.ram_used_gb,
         s.ram_total_gb,
         s.disk_usage_pct,
@@ -182,7 +205,7 @@ fn cmd_sensors() {
 
 fn cmd_list_devices() {
     let ports = list_hlvmax_ports();
-    println!("HLVMAX seriale (33C3:F101): {} dispositivi", ports.len());
+    println!("HLVMAX serial (33C3:F101): {} device(s)", ports.len());
     for p in &ports {
         println!(
             "  {}  {:04X}:{:04X}  {}",
@@ -193,10 +216,10 @@ fn cmd_list_devices() {
     println!(
         "libusb0.dll: {}",
         dll.map(|p| p.display().to_string())
-            .unwrap_or_else(|| "non trovata".into())
+            .unwrap_or_else(|| "not found".into())
     );
     let ms = list_ms9132_devices(None);
-    println!("MS9132 (345F:9132/9133): {} dispositivi", ms.len());
+    println!("MS9132 (345F:9132/9133): {} device(s)", ms.len());
     for d in &ms {
         println!(
             "  bus {} addr {}  {:04X}:{:04X}  {}",
@@ -231,12 +254,12 @@ fn cmd_dry_run_hlvmax(args: &[String], out: &str) -> CliResult {
     let pkt = build_hlvmax_packet(w, h, &rgba, cfg.jpeg_quality, true).map_err(|e| fail(e, 4))?;
     std::fs::write(out, &pkt).map_err(|e| fail(e, 5))?;
     println!(
-        "HLVMAX dry-run OK: {} byte ({w}x{h}, Q={})",
+        "HLVMAX dry-run OK: {} bytes ({w}x{h}, Q={})",
         pkt.len(),
         cfg.jpeg_quality
     );
     println!("Header[0..20]: {}", hex(&pkt[..20]));
-    println!("RAM app: {:.2} MB", process_ram_mb());
+    println!("App RAM: {:.2} MB", process_ram_mb());
     Ok(())
 }
 
@@ -267,7 +290,7 @@ fn cmd_dry_run_ms9132(args: &[String], out: &str) -> CliResult {
     } else {
         Ms9132PixFmt::Rgb888
     };
-    println!("MS9132 dry-run OK: {} byte ({w}x{h} {fmt:?})", pkt.len());
+    println!("MS9132 dry-run OK: {} bytes ({w}x{h} {fmt:?})", pkt.len());
     println!(
         "Header: {} | Footer: {}",
         hex(&pkt[..8]),
@@ -289,6 +312,7 @@ fn ensure_parent(path: &str) {
 fn cmd_snapshot_panel(args: &[String], out: &str) -> CliResult {
     let mut cfg = AppConfig::load_or_default();
     cfg.theme = parse_theme(args, cfg.theme);
+    apply_lang(args, &mut cfg);
     if let Some(bg) = flag_value(args, "--bg") {
         cfg.background_path = Some(bg);
     }
@@ -310,10 +334,6 @@ fn cmd_snapshot_panel(args: &[String], out: &str) -> CliResult {
             t.gpu_power_w = demo.gpu_power_w;
         }
         t.net_ping_ms = t.net_ping_ms.or(demo.net_ping_ms);
-        t.cpu_history = demo.cpu_history;
-        t.gpu_history = demo.gpu_history;
-        t.net_down_history = demo.net_down_history;
-        t.net_up_history = demo.net_up_history;
         t
     };
     let media = if args.iter().any(|a| a == "--idle-media") {
@@ -326,7 +346,7 @@ fn cmd_snapshot_panel(args: &[String], out: &str) -> CliResult {
     ensure_parent(out);
     renderer.save_png(Path::new(out)).map_err(|e| fail(e, 5))?;
     println!(
-        "Snapshot del pannello salvato in {out} (RAM: {:.2} MB)",
+        "Panel snapshot saved to {out} (RAM: {:.2} MB)",
         process_ram_mb()
     );
     Ok(())
@@ -335,6 +355,7 @@ fn cmd_snapshot_panel(args: &[String], out: &str) -> CliResult {
 fn cmd_snapshot_desktop(args: &[String], out: &str) -> CliResult {
     let mut cfg = AppConfig::load_or_default();
     cfg.theme = parse_theme(args, cfg.theme);
+    apply_lang(args, &mut cfg);
     let num = |f: &str, d: u32| {
         flag_value(args, f)
             .and_then(|s| s.parse().ok())
@@ -357,7 +378,7 @@ fn cmd_snapshot_desktop(args: &[String], out: &str) -> CliResult {
     let panel = panel.to_vec();
 
     let mut pm =
-        tiny_skia::Pixmap::new(win_w, win_h).ok_or_else(|| fail("dimensioni finestra", 4))?;
+        tiny_skia::Pixmap::new(win_w, win_h).ok_or_else(|| fail("invalid window size", 4))?;
     let disp = DisplayStatus::default();
     let state = DesktopUiState {
         cfg: &cfg,
@@ -371,7 +392,7 @@ fn cmd_snapshot_desktop(args: &[String], out: &str) -> CliResult {
         is_maximized: win_w > 1300,
         hover_pos: args
             .iter()
-            .any(|a| a == "--hover-tl")
+            .any(|a| a == "--hover-close")
             .then_some((win_w as f32 - 32.0, 28.0)),
         city_draft: &cfg.weather_city,
         city_focused: false,
@@ -382,7 +403,7 @@ fn cmd_snapshot_desktop(args: &[String], out: &str) -> CliResult {
     ensure_parent(out);
     pm.save_png(out).map_err(|e| fail(e, 5))?;
     println!(
-        "Snapshot della finestra salvato in {out} (RAM: {:.2} MB)",
+        "Window snapshot saved to {out} (RAM: {:.2} MB)",
         process_ram_mb()
     );
     Ok(())
@@ -390,15 +411,15 @@ fn cmd_snapshot_desktop(args: &[String], out: &str) -> CliResult {
 
 fn print_help() {
     println!(
-        "MarsDisplay {} - pannello LCD 360x960 del Mars Gaming MC-3TCORELCD",
+        "MarsDisplay {} - controller for the 360x960 LCD of the Mars Gaming MC-3TCORELCD case",
         env!("CARGO_PKG_VERSION")
     );
-    println!("Uso:");
-    println!("  mars-display.exe [--minimized]");
-    println!("  mars-display.exe --sensors                      diagnostica sensori (Afterburner, HWiNFO, Windows)");
-    println!("  mars-display.exe --list-devices");
-    println!("  mars-display.exe --snapshot <out.png> [--theme dark|light] [--demo] [--idle-media] [--bg FILE]");
-    println!("  mars-display.exe --snapshot-desktop <out.png> [--theme dark|light] [--idle-media] [--win-w N --win-h N]");
-    println!("  mars-display.exe --dry-run-hlvmax <out.bin> [--theme dark|light]");
-    println!("  mars-display.exe --dry-run-ms9132 <out.bin> [--pixfmt rgb888|uyvy] [--width N] [--height N]");
+    println!("Usage:");
+    println!("  MarsDisplay.exe [--minimized]                  start in the tray");
+    println!("  MarsDisplay.exe --sensors                      sensor diagnostics (Afterburner, HWiNFO, Windows)");
+    println!("  MarsDisplay.exe --list-devices                 list connected panel controllers");
+    println!("  MarsDisplay.exe --snapshot <out.png> [--theme dark|light] [--lang it|en] [--demo] [--idle-media] [--bg FILE]");
+    println!("  MarsDisplay.exe --snapshot-desktop <out.png> [--theme dark|light] [--lang it|en] [--idle-media] [--win-w N --win-h N]");
+    println!("  MarsDisplay.exe --dry-run-hlvmax <out.bin> [--theme dark|light]");
+    println!("  MarsDisplay.exe --dry-run-ms9132 <out.bin> [--pixfmt rgb888|uyvy] [--width N] [--height N]");
 }

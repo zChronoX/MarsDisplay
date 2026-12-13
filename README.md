@@ -1,62 +1,116 @@
-# MarsDisplay
+<div align="center">
 
-Controller leggero per il display IPS **360×960** del case **Mars Gaming MC-3TCORELCD**, scritto in Rust, solo Windows. Supporta i controller **HLVMAX seriale `33C3:F101`** e **MacroSilicon MS9132 `345F:9132`** (modalità `Auto` con riconnessione automatica).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/banner-dark.svg">
+  <img src="docs/banner-light.svg" alt="MarsDisplay" width="100%">
+</picture>
 
-## Sensori
+**English** · [Italiano](README.it.md)
 
-| Dato | Sorgente |
+[![Release](https://img.shields.io/github/v/release/zChronoX/MarsDisplay?style=flat-square&label=Release&color=15181C)](https://github.com/zChronoX/MarsDisplay/releases/latest)
+[![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011-15181C?style=flat-square&logo=windows&logoColor=white)](#requirements)
+[![Rust](https://img.shields.io/badge/Rust-native-15181C?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org)
+[![License](https://img.shields.io/badge/License-MIT-15181C?style=flat-square)](LICENSE)
+
+A lightweight replacement for the stock software of the **Mars Gaming MC-3TCORELCD** case display.<br>
+One small executable, no installer, no admin rights.
+
+</div>
+
+---
+
+<table>
+  <tr>
+    <td align="center" width="25%"><img src="docs/panel-dark.png" alt="Panel, dark theme" width="100%"></td>
+    <td align="center" width="25%"><img src="docs/panel-light.png" alt="Panel, light theme" width="100%"></td>
+    <td align="center" width="50%"><img src="docs/settings-dark.png" alt="Settings window" width="100%"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Panel · dark</sub></td>
+    <td align="center"><sub>Panel · light</sub></td>
+    <td align="center"><sub>Settings window with live preview</sub></td>
+  </tr>
+</table>
+
+## Features
+
+- **CPU and GPU gauges** with temperature, load, power and clock; the scale turns orange above 80 °C.
+- **Your hardware by name**: CPU model and cores, motherboard and chipset, RAM type with its real speed, GPU bus.
+- **Memory, disk C:, network** throughput and ping.
+- **Weather** for any city, with an icon for the current conditions.
+- **Now playing** from Spotify, YouTube Music, browsers and any app that uses Windows media controls.
+- **Dark and light themes**, optional image or animated GIF background, four orientations.
+- **English and Italian**, following the Windows language until you choose one.
+- **Light on resources**: the panel is redrawn only when something changes (about 0.7 ms per frame), and nothing is drawn while the panel is unplugged and the window is closed.
+
+## Requirements
+
+| | |
 |---|---|
-| Temperatura e consumo CPU | **MSI Afterburner** (memoria condivisa `MAHMSharedMemory`), in alternativa **HWiNFO** (`Shared Memory Support`) |
-| GPU NVIDIA | NVML (driver NVIDIA); per altre GPU Afterburner o HWiNFO |
-| Carico e frequenza CPU | contatori PDH di Windows (gli stessi di Gestione attività) |
-| RAM, disco C:, rete | API di Windows (solo schede fisiche, niente doppi conteggi) |
-| Modello CPU, core/thread, scheda madre | registro di Windows (il chipset si ricava dal nome della scheda madre) |
-| Tipo e velocità reale della RAM | tabella SMBIOS (`GetSystemFirmwareTable`) |
-| Clock GPU e memoria, bus PCIe | NVML |
-| Processi | elenco processi di Windows |
-| Meteo | Open-Meteo (nessuna chiave) |
-| Musica | Windows (GSMTC): Spotify, YouTube Music, YouTube nel browser |
+| **System** | Windows 10 or 11, 64-bit |
+| **Case** | Mars Gaming MC-3TCORELCD (HLVMAX `33C3:F101` controller). MacroSilicon MS9132 panels are also supported with `libusb0.dll`. |
+| **CPU temperature and power** | [MSI Afterburner](https://www.msi.com/Landing/afterburner/graphics-cards) running, with *CPU temperature* and *CPU power* enabled in *Settings → Monitoring*. [HWiNFO](https://www.hwinfo.com) with *Shared Memory Support* works as a fallback. |
+| **GPU data** | NVIDIA driver (read through NVML). |
 
-Non servono privilegi di amministratore né driver di MarsDisplay. In Afterburner: *Impostazioni → Monitoraggio*, attiva **CPU temperature** e **CPU power** (il grafico può restare nascosto). Afterburner deve essere aperto, anche ridotto a icona.
+## Getting started
 
-Diagnostica: `mars-display.exe --sensors` mostra cosa arriva da ogni sorgente.
+1. Download `MarsDisplay-1.0.0-windows-x64.zip` from [Releases](https://github.com/zChronoX/MarsDisplay/releases/latest) and extract it anywhere.
+2. Run `MarsDisplay.exe`. It lives in the system tray: left-click the icon for the preview and settings.
+3. Set your weather location and turn on **Startup → With Windows**.
 
-## Schermata
+Settings are saved in `%APPDATA%\MarsDisplay\config.toml`. To keep them next to the executable instead (portable use), create an empty `config.toml` in the same folder.
 
-Layout "Telemetria · Fasce", tema scuro (predefinito) o chiaro: ora e meteo con icona; CPU con gauge della temperatura (zona arancione oltre 80 °C) e carico sull'anello interno; scheda madre con chipset, bus GPU e processi; GPU con clock e VRAM; memoria con tipo e velocità reale; disco C:; rete; brano in riproduzione.
+## Command line
 
-La finestra delle impostazioni usa gli stessi colori del pannello e segue il tema scelto: anteprima a sinistra, a destra le fasce Pannello, Meteo, Collegamento e Sistema.
+| Command | Description |
+|---|---|
+| `MarsDisplay.exe --sensors` | Shows what is read from Afterburner, HWiNFO and Windows |
+| `MarsDisplay.exe --list-devices` | Lists the connected panel controllers |
+| `MarsDisplay.exe --snapshot out.png [--theme light] [--lang en]` | Saves the panel as an image |
+| `MarsDisplay.exe --minimized` | Starts in the tray |
+| `MarsDisplay.exe --help` | All options |
 
-## Consumi
-
-Il pannello viene ridisegnato solo quando cambia qualcosa (dati una volta al secondo, musica, meteo, impostazioni), in meno di un millisecondo. Le parti fisse sono disegnate una volta e copiate; si torna a 15–60 FPS solo con una GIF di sfondo o un titolo lungo che scorre. Senza pannello collegato e con la finestra chiusa non si disegna nulla.
-
-## Build
+## Building from source
 
 ```powershell
-cargo build --release                          # con console (diagnostica)
-cargo build --release --features gui-subsystem # senza console, per l'uso quotidiano
+rustup target add x86_64-pc-windows-gnu
+cargo build --release --features gui-subsystem
+# target\release\MarsDisplay.exe
 ```
 
-## Struttura
+Without `--features gui-subsystem` the executable keeps a console window, which is handy for debugging. The icon and version information are embedded when `windres` (MinGW) is available.
 
-```
+<details>
+<summary>Project layout</summary>
+
+```text
 src/
-  main.rs            avvio e comandi da riga di comando
-  app.rs             stato condiviso e ciclo di rendering del pannello
-  config.rs          config.toml (%APPDATA%\MarsDisplay o accanto all'exe)
-  autostart.rs       avvio con Windows (registro HKCU\…\Run)
-  util.rs            funzioni condivise
-  telemetry/         sensori: afterburner, hwinfo, nvml, system, ping, meteo
-  media/             brano in riproduzione (tipi + lettura da Windows in gsmtc.rs)
-  display/           HLVMAX (JPEG su seriale) e MS9132 (libusb0)
-  render/            disegno del pannello: panel (layout), draw, icons, text, theme, background
-  ui/                tray e finestra impostazioni
-assets/fonts/        Google Sans Flex (SIL OFL 1.1, vedi OFL.txt), incorporato nell'exe
+├── app.rs          shared state and the panel worker
+├── config.rs       settings (config.toml)
+├── i18n.rs         English and Italian texts
+├── display/        USB output: HLVMAX serial, MS9132
+├── render/         panel layout, text, icons, drawing primitives
+├── telemetry/      Afterburner, HWiNFO, NVML, Windows counters, hardware info, weather
+├── media/          now playing (Windows media controls)
+└── ui/             tray and settings window
+assets/             fonts, icon, resources
+docs/               images used in this README
 ```
 
-## Verifica con il case reale
+</details>
 
-1. Collega l'header USB del pannello e controlla con `mars-display.exe --list-devices`.
-2. Avvia `mars-display.exe`: in `Auto` trova da solo `33C3:F101` (o MS9132 se c'è `libusb0.dll`).
-3. Porta COM o orientamento diversi: dalla finestra impostazioni o da `config.toml`.
+## Privacy
+
+MarsDisplay only connects to [Open-Meteo](https://open-meteo.com) for the weather and pings `1.1.1.1` for the latency reading (changeable with `ping_host` in `config.toml`). It collects and sends nothing else.
+
+## Acknowledgements
+
+- [Google Sans Flex](https://fonts.google.com/specimen/Google+Sans+Flex), SIL Open Font License ([assets/fonts/OFL.txt](assets/fonts/OFL.txt))
+- Weather data by [Open-Meteo.com](https://open-meteo.com), CC BY 4.0
+- Sensor data from [MSI Afterburner](https://www.msi.com/Landing/afterburner/graphics-cards) and [HWiNFO](https://www.hwinfo.com) shared memory
+
+MarsDisplay is an independent project, not affiliated with or endorsed by Mars Gaming. All trademarks belong to their owners.
+
+## License
+
+[MIT](LICENSE) © 2026 Giovanni

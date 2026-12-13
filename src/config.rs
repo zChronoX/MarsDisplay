@@ -1,3 +1,4 @@
+use crate::i18n::Lang;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,15 +11,6 @@ pub enum ThemePreset {
     Dark,
     /// Telemetria chiaro
     Light,
-}
-
-impl ThemePreset {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Dark => "Scuro",
-            Self::Light => "Chiaro",
-        }
-    }
 }
 
 impl<'de> Deserialize<'de> for ThemePreset {
@@ -104,6 +96,8 @@ pub enum Ms9132PixFmt {
 #[serde(default)]
 pub struct AppConfig {
     pub theme: ThemePreset,
+    /// Lingua dell'interfaccia; se manca segue quella di Windows.
+    pub language: Option<Lang>,
     pub background_path: Option<String>,
     pub background_dim: u8,
     pub weather_city: String,
@@ -126,6 +120,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             theme: ThemePreset::Dark,
+            language: None,
             background_path: None,
             background_dim: 25,
             weather_city: "Milano".to_string(),
@@ -147,6 +142,13 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    /// Lingua scelta, oppure quella di Windows (letta una volta sola).
+    pub fn lang(&self) -> Lang {
+        static SYSTEM: std::sync::OnceLock<Lang> = std::sync::OnceLock::new();
+        self.language
+            .unwrap_or_else(|| *SYSTEM.get_or_init(Lang::system))
+    }
+
     pub fn config_path() -> PathBuf {
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
@@ -230,6 +232,7 @@ mod tests {
     fn toml_round_trip_and_legacy_theme_fallback() {
         let cfg = AppConfig {
             theme: ThemePreset::Light,
+            language: Some(Lang::En),
             background_path: Some("wallpaper.gif".to_string()),
             background_dim: 35,
             weather_city: "Roma".to_string(),
@@ -249,6 +252,9 @@ mod tests {
         };
         let encoded = toml::to_string_pretty(&cfg).expect("serialize");
         assert!(encoded.contains("orientation = 180"));
+        assert!(encoded.contains("language = \"en\""));
+        let no_lang = toml::to_string_pretty(&AppConfig::default()).expect("serialize");
+        assert!(!no_lang.contains("language"));
         let decoded: AppConfig = toml::from_str(&encoded).expect("deserialize");
         assert_eq!(cfg, decoded);
 

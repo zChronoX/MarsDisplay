@@ -10,6 +10,7 @@
 //!   disegna una volta e poi lo copia.
 //! - `draw_content`: tutti i valori, ridisegnati a ogni aggiornamento.
 
+use crate::i18n::{Lang, Tr};
 use crate::media::MediaSnapshot;
 use crate::render::draw::{
     draw_rounded_rgba_image, fill_rect, round_rect, stroke_arc, stroke_line,
@@ -126,18 +127,20 @@ fn label_width(t: &mut TextRenderer, s: &str) -> f32 {
     w
 }
 
-/// Decimali all'italiana: 4,15 GHz.
-fn comma(v: f32, decimals: usize) -> String {
-    format!("{v:.decimals$}").replace('.', ",")
-}
-
 fn dash<T: ToString>(v: Option<T>) -> String {
     v.map(|v| v.to_string()).unwrap_or_else(|| "—".to_string())
 }
 
 // -------------------------------------------------------------------- strato fisso
 
-pub fn draw_chrome(pm: &mut PixmapMut<'_>, t: &mut TextRenderer, p: &PanelPalette, with_bg: bool) {
+pub fn draw_chrome(
+    pm: &mut PixmapMut<'_>,
+    t: &mut TextRenderer,
+    p: &PanelPalette,
+    lang: Lang,
+    with_bg: bool,
+) {
+    let tr = lang.tr();
     if with_bg {
         pm.fill(p.bg.to_skia());
     }
@@ -147,14 +150,14 @@ pub fn draw_chrome(pm: &mut PixmapMut<'_>, t: &mut TextRenderer, p: &PanelPalett
             CPU_GAUGE,
             CPU_STATS,
             "CPU",
-            ["Carico", "Potenza", "Clock"],
+            [tr.load, tr.power, tr.clock],
         ),
         (
             GPU_BAND,
             GPU_GAUGE,
             GPU_STATS,
             "GPU",
-            ["Carico", "Potenza", "VRAM"],
+            [tr.load, tr.power, tr.vram],
         ),
     ] {
         hline(pm, band + 24.0, p.line);
@@ -166,26 +169,18 @@ pub fn draw_chrome(pm: &mut PixmapMut<'_>, t: &mut TextRenderer, p: &PanelPalett
 
     hline(pm, BOARD_TOP, p.line);
     hline(pm, BOARD_BOTTOM, p.line);
-    label(
-        pm,
-        t,
-        R,
-        BOARD_TOP + 12.0,
-        p.mute,
-        "Scheda madre",
-        Align::Right,
-    );
+    label(pm, t, R, BOARD_TOP + 12.0, p.mute, tr.board, Align::Right);
     stat_labels(
         pm,
         t,
         BOARD_TOP + 33.0,
         p,
-        ["Chipset", "Bus GPU", "Processi"],
+        [tr.chipset, tr.gpu_bus, tr.processes],
     );
 
-    label(pm, t, L, MEM_Y + 3.0, p.mute, "Memoria", Align::Left);
+    label(pm, t, L, MEM_Y + 3.0, p.mute, tr.memory, Align::Left);
     round_bar(pm, L, MEM_Y + 25.0, R - L, 4.0, p.track);
-    label(pm, t, L, DISK_Y + 3.0, p.mute, "Disco C:", Align::Left);
+    label(pm, t, L, DISK_Y + 3.0, p.mute, tr.disk_c, Align::Left);
     round_bar(pm, L, DISK_Y + 25.0, R - L, 4.0, p.track);
 
     hline(pm, MUSIC_LINE, p.line);
@@ -239,12 +234,14 @@ pub fn draw_content(
     pm: &mut PixmapMut<'_>,
     t: &mut TextRenderer,
     p: &PanelPalette,
+    lang: Lang,
     tele: &TelemetrySnapshot,
     media: &MediaSnapshot,
     weather: &WeatherSnapshot,
     elapsed: f64,
 ) -> bool {
-    draw_header(pm, t, p, weather);
+    let tr = lang.tr();
+    draw_header(pm, t, p, lang, weather);
     let hw = &tele.hw;
 
     // CPU
@@ -259,7 +256,7 @@ pub fn draw_content(
     );
     let clock = tele
         .cpu_freq_mhz
-        .map(|m| format!("{} GHz", comma(m as f32 / 1000.0, 2)));
+        .map(|m| format!("{} GHz", lang.dec(m as f32 / 1000.0, 2)));
     stat_values(
         pm,
         t,
@@ -273,8 +270,8 @@ pub fn draw_content(
     );
 
     // Scheda madre
-    let board = hw.board.as_deref().unwrap_or("Scheda madre");
-    let max_w = R - L - label_width(t, "Scheda madre") - 16.0;
+    let board = hw.board.as_deref().unwrap_or(tr.board);
+    let max_w = R - L - label_width(t, tr.board) - 16.0;
     let board = t.fit(FontWeight::Medium, 15.0, board, max_w);
     text(
         pm,
@@ -310,7 +307,7 @@ pub fn draw_content(
     let vram = match (tele.gpu_vram_used_mb, tele.gpu_vram_total_mb) {
         (Some(u), Some(tot)) => Some(format!(
             "{} / {:.0} GB",
-            comma(u as f32 / 1024.0, 1),
+            lang.dec(u as f32 / 1024.0, 1),
             tot as f32 / 1024.0
         )),
         _ => None,
@@ -331,7 +328,7 @@ pub fn draw_content(
     // Memoria e disco
     let ram_sub = hw.ram_label();
     if !ram_sub.is_empty() {
-        let x = L + label_width(t, "Memoria") + 10.0;
+        let x = L + label_width(t, tr.memory) + 10.0;
         text(
             pm,
             t,
@@ -346,7 +343,7 @@ pub fn draw_content(
     }
     let ram = format!(
         "{} / {:.0} GB",
-        comma(tele.ram_used_gb, 1),
+        lang.dec(tele.ram_used_gb, 1),
         tele.ram_total_gb
     );
     text(
@@ -389,14 +386,15 @@ pub fn draw_content(
         p.ink,
     );
 
-    draw_network(pm, t, p, tele);
-    draw_music(pm, t, p, media, elapsed)
+    draw_network(pm, t, p, lang, tele);
+    draw_music(pm, t, p, tr, media, elapsed)
 }
 
 fn draw_header(
     pm: &mut PixmapMut<'_>,
     t: &mut TextRenderer,
     p: &PanelPalette,
+    lang: Lang,
     w: &WeatherSnapshot,
 ) {
     let now = crate::util::local_time();
@@ -419,7 +417,7 @@ fn draw_header(
         L,
         66.0,
         p.mute,
-        &italian_date(now.wDayOfWeek, now.wDay, now.wMonth),
+        &lang.date(now.wDayOfWeek, now.wDay, now.wMonth),
         Align::Left,
     );
 
@@ -439,9 +437,10 @@ fn draw_header(
     // Icona della condizione attuale, a sinistra della temperatura
     draw_icon_weather(pm, R - temp_w - 36.0, 27.0, 28.0, w.icon, p.ink);
 
+    let sky = lang.tr().sky(w.sky);
     let cond = match (w.min_c, w.max_c) {
-        (Some(mn), Some(mx)) => format!("{} · {mn:.0}° / {mx:.0}°", w.condition),
-        _ => w.condition.clone(),
+        (Some(mn), Some(mx)) => format!("{sky} · {mn:.0}° / {mx:.0}°"),
+        _ => sky.to_string(),
     };
     let cond = t.fit(FontWeight::Regular, 14.0, &cond, 170.0);
     text(
@@ -604,9 +603,10 @@ fn draw_network(
     pm: &mut PixmapMut<'_>,
     t: &mut TextRenderer,
     p: &PanelPalette,
+    lang: Lang,
     tele: &TelemetrySnapshot,
 ) {
-    let (down, unit) = rate(tele.net_down_kbps);
+    let (down, unit) = rate(lang, tele.net_down_kbps);
     let big = format!("↓ {down}");
     text(
         pm,
@@ -632,7 +632,7 @@ fn draw_network(
         Align::Left,
     );
 
-    let (up, up_unit) = rate(tele.net_up_kbps);
+    let (up, up_unit) = rate(lang, tele.net_up_kbps);
     let ping = tele
         .net_ping_ms
         .map_or("-- ms".to_string(), |ms| format!("{ms} ms"));
@@ -651,9 +651,9 @@ fn draw_network(
 }
 
 /// (valore, unità): "12,4" "MB/s" oppure "640" "KB/s".
-fn rate(kbps: f32) -> (String, &'static str) {
+fn rate(lang: Lang, kbps: f32) -> (String, &'static str) {
     if kbps >= 1024.0 {
-        (comma(kbps / 1024.0, 1), "MB/s")
+        (lang.dec(kbps / 1024.0, 1), "MB/s")
     } else {
         (format!("{kbps:.0}"), "KB/s")
     }
@@ -663,6 +663,7 @@ fn draw_music(
     pm: &mut PixmapMut<'_>,
     t: &mut TextRenderer,
     p: &PanelPalette,
+    tr: &Tr,
     m: &MediaSnapshot,
     elapsed: f64,
 ) -> bool {
@@ -687,13 +688,13 @@ fn draw_music(
             tx,
             MUSIC_Y + 14.0,
             p.mute,
-            "Nessun brano in riproduzione",
+            tr.nothing_playing,
             Align::Left,
         );
         return false;
     }
     let title = if m.title.is_empty() {
-        "In riproduzione"
+        tr.playing
     } else {
         &m.title
     };
@@ -753,48 +754,15 @@ fn mm_ss(secs: f64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// `wDayOfWeek`: 0 = domenica. "Sabato 12 dicembre".
-fn italian_date(day_of_week: u16, day: u16, month: u16) -> String {
-    const DAYS: [&str; 7] = [
-        "Domenica",
-        "Lunedì",
-        "Martedì",
-        "Mercoledì",
-        "Giovedì",
-        "Venerdì",
-        "Sabato",
-    ];
-    const MONTHS: [&str; 12] = [
-        "gennaio",
-        "febbraio",
-        "marzo",
-        "aprile",
-        "maggio",
-        "giugno",
-        "luglio",
-        "agosto",
-        "settembre",
-        "ottobre",
-        "novembre",
-        "dicembre",
-    ];
-    format!(
-        "{} {day} {}",
-        DAYS[(day_of_week as usize) % 7],
-        MONTHS[(month as usize).clamp(1, 12) - 1]
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn italian_formats() {
-        assert_eq!(comma(4.149, 2), "4,15");
-        assert_eq!(rate(12_700.0), ("12,4".to_string(), "MB/s"));
-        assert_eq!(rate(640.4), ("640".to_string(), "KB/s"));
-        assert_eq!(italian_date(6, 12, 12), "Sabato 12 dicembre");
+    fn formats() {
+        assert_eq!(rate(Lang::It, 12_700.0), ("12,4".to_string(), "MB/s"));
+        assert_eq!(rate(Lang::En, 12_700.0), ("12.4".to_string(), "MB/s"));
+        assert_eq!(rate(Lang::It, 640.4), ("640".to_string(), "KB/s"));
         assert_eq!(mm_ss(244.9), "4:04");
     }
 }

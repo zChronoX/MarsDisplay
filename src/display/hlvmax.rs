@@ -153,7 +153,7 @@ impl DisplayBackend for HlvmaxSerialBackend {
         if self.port.is_some() {
             format!("HLVMAX ({})", self.port_name)
         } else {
-            "HLVMAX disconnesso".to_string()
+            "HLVMAX".to_string()
         }
     }
 

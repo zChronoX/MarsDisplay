@@ -1,8 +1,15 @@
 [package]
 name = "mars-display"
-version = "0.2.0"
+version = "1.0.0"
 edition = "2021"
-description = "Lightweight native Windows controller for the Mars Gaming MC-3TCORELCD panel (360x960)"
+description = "Native Windows controller for the 360x960 LCD panel of the Mars Gaming MC-3TCORELCD case"
+license = "MIT"
+repository = "https://github.com/zChronoX/MarsDisplay"
+authors = ["Giovanni"]
+
+[[bin]]
+name = "MarsDisplay"
+path = "src/main.rs"
 
 [features]
 default = []
@@ -27,7 +34,9 @@ features = [
     "Media_Control",
     "Storage_Streams",
     "Win32_Foundation",
+    "Win32_System_Console",
     "Win32_Graphics_Dwm",
+    "Win32_Globalization",
     "Win32_Graphics_Gdi",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",

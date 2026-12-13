@@ -6,7 +6,8 @@
 //! scelto per il pannello. Nessun vetro, gradiente o ombra: linee da 1 px, inchiostro e grigi.
 
 use crate::config::{AppConfig, BackendKind, Orientation, ThemePreset};
-use crate::display::DisplayStatus;
+use crate::display::{DisplayStatus, Link};
+use crate::i18n::Lang;
 use crate::render::draw::{
     draw_circle, draw_rounded_rgba_image, fill_rect, round_rect, stroke_line, stroke_round_rect,
 };
@@ -32,6 +33,7 @@ pub enum UiAction {
     MinimizeWindow,
     ToggleMaximize,
     SetTheme(ThemePreset),
+    SetLanguage(Lang),
     PickBackground,
     ClearBackground,
     SetBgDim(u8),
@@ -234,7 +236,14 @@ impl Ui<'_, '_> {
 
     fn row_label(&mut self, x: f32, y: f32, label: &str) {
         let mute = self.c.mute;
-        self.text(FontWeight::Regular, BODY, x, vcenter(y, CTRL_H, BODY), mute, label);
+        self.text(
+            FontWeight::Regular,
+            BODY,
+            x,
+            vcenter(y, CTRL_H, BODY),
+            mute,
+            label,
+        );
     }
 
     /// Controllo a segmenti: il segmento scelto è pieno d'inchiostro, come gli archi del pannello.
@@ -276,7 +285,15 @@ impl Ui<'_, '_> {
             if selected {
                 round_rect(self.pm, sx, y, seg_w, CTRL_H, RADIUS, self.c.ink);
             } else if hov_idx == Some(i) {
-                round_rect(self.pm, sx + 1.0, y + 1.0, seg_w - 2.0, CTRL_H - 2.0, RADIUS - 1.0, self.c.soft);
+                round_rect(
+                    self.pm,
+                    sx + 1.0,
+                    y + 1.0,
+                    seg_w - 2.0,
+                    CTRL_H - 2.0,
+                    RADIUS - 1.0,
+                    self.c.soft,
+                );
             }
             // Separatori solo tra due segmenti non scelti
             if i > 0 && !selected && sel_idx != Some(i - 1) {
@@ -291,7 +308,14 @@ impl Ui<'_, '_> {
                 (FontWeight::Regular, self.c.mute)
             };
             let fitted = self.t.fit(weight, SMALL, label, seg_w - 12.0);
-            self.text_centered(weight, SMALL, sx + seg_w * 0.5, vcenter(y, CTRL_H, SMALL), col, &fitted);
+            self.text_centered(
+                weight,
+                SMALL,
+                sx + seg_w * 0.5,
+                vcenter(y, CTRL_H, SMALL),
+                col,
+                &fitted,
+            );
             self.hit(sx, y, seg_w, CTRL_H, action(*v));
         }
         stroke_round_rect(self.pm, x, y, w, CTRL_H, RADIUS, self.c.line);
@@ -309,7 +333,14 @@ impl Ui<'_, '_> {
             round_rect(self.pm, x, y, w, CTRL_H, RADIUS, self.c.soft);
         }
         stroke_round_rect(self.pm, x, y, w, CTRL_H, RADIUS, border);
-        self.text_centered(FontWeight::Regular, SMALL, x + w * 0.5, vcenter(y, CTRL_H, SMALL), col, label);
+        self.text_centered(
+            FontWeight::Regular,
+            SMALL,
+            x + w * 0.5,
+            vcenter(y, CTRL_H, SMALL),
+            col,
+            label,
+        );
         self.hit(x, y, w, CTRL_H, action);
     }
 
@@ -319,14 +350,31 @@ impl Ui<'_, '_> {
 
     /// Cursore: traccia da 4 px come le barre del pannello, valore a destra.
     #[allow(clippy::too_many_arguments)]
-    fn slider(&mut self, x: f32, y: f32, w: f32, frac: f32, value: &str, kind: SliderKind, action: UiAction) {
+    fn slider(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        frac: f32,
+        value: &str,
+        kind: SliderKind,
+        action: UiAction,
+    ) {
         let value_w = 52.0;
         let tw = (w - value_w).max(60.0);
         let cy = y + CTRL_H * 0.5;
         let frac = frac.clamp(0.0, 1.0);
         round_rect(self.pm, x, cy - 2.0, tw, 4.0, 2.0, self.c.track);
         if frac > 0.0 {
-            round_rect(self.pm, x, cy - 2.0, (tw * frac).max(4.0), 4.0, 2.0, self.c.ink);
+            round_rect(
+                self.pm,
+                x,
+                cy - 2.0,
+                (tw * frac).max(4.0),
+                4.0,
+                2.0,
+                self.c.ink,
+            );
         }
         let hov = self.hovered(x - 8.0, y, tw + 16.0, CTRL_H);
         let kx = x + tw * frac;
@@ -335,7 +383,14 @@ impl Ui<'_, '_> {
         }
         draw_circle(self.pm, kx, cy, 7.0, self.c.ink);
         let ink = self.c.ink;
-        self.text_right(FontWeight::Regular, BODY, x + w, vcenter(y, CTRL_H, BODY), ink, value);
+        self.text_right(
+            FontWeight::Regular,
+            BODY,
+            x + w,
+            vcenter(y, CTRL_H, BODY),
+            ink,
+            value,
+        );
         self.hits.push(HitTarget {
             x: x - 8.0,
             y,
@@ -356,12 +411,23 @@ impl Ui<'_, '_> {
         let (track, knob, kx) = if on {
             (self.c.ink, self.c.bg, x + sw - sh * 0.5)
         } else {
-            (if hov { self.c.line } else { self.c.track }, self.c.mute, x + sh * 0.5)
+            (
+                if hov { self.c.line } else { self.c.track },
+                self.c.mute,
+                x + sh * 0.5,
+            )
         };
         round_rect(self.pm, x, sy, sw, sh, sh * 0.5, track);
         draw_circle(self.pm, kx, sy + sh * 0.5, 7.0, knob);
         let col = if on || hov { self.c.ink } else { self.c.mute };
-        self.text(FontWeight::Regular, BODY, x + sw + 10.0, vcenter(y, CTRL_H, BODY), col, label);
+        self.text(
+            FontWeight::Regular,
+            BODY,
+            x + sw + 10.0,
+            vcenter(y, CTRL_H, BODY),
+            col,
+            label,
+        );
         self.hit(x, y, total, CTRL_H, action);
         total
     }
@@ -369,7 +435,14 @@ impl Ui<'_, '_> {
     /// Pallino colorato + testo; restituisce la larghezza occupata.
     fn status(&mut self, x: f32, y: f32, h: f32, dot: Rgba, label: &str, col: Rgba) -> f32 {
         draw_circle(self.pm, x + 3.5, y + h * 0.5, 3.5, dot);
-        self.text(FontWeight::Regular, SMALL, x + 13.0, vcenter(y, h, SMALL), col, label);
+        self.text(
+            FontWeight::Regular,
+            SMALL,
+            x + 13.0,
+            vcenter(y, h, SMALL),
+            col,
+            label,
+        );
         13.0 + self.width(FontWeight::Regular, SMALL, label)
     }
 }
@@ -383,6 +456,8 @@ pub fn render_desktop_window(
 ) -> WindowRenderOut {
     let w = (pixmap.width() as f32).max(MIN_LOGICAL_W as f32);
     let h = (pixmap.height() as f32).max(MIN_LOGICAL_H as f32);
+    let lang = state.cfg.lang();
+    let tr = lang.tr();
     let mut ui = Ui {
         pm: pixmap,
         t: text,
@@ -425,18 +500,39 @@ pub fn render_desktop_window(
     let cw = x1 - cx;
 
     // --- Pannello
-    let mut y = ui.section(x0, x1, top, "PANNELLO", None);
-    ui.row_label(x0, y, "Tema");
+    let mut y = ui.section(x0, x1, top, tr.sec_panel, None);
+    // Tema e lingua sulla stessa riga: due controlli a metà larghezza
+    ui.row_label(x0, y, tr.theme);
+    let lang_lbl_w = ui.width(FontWeight::Regular, BODY, tr.language);
+    let half = (cw - 24.0 - lang_lbl_w - 14.0) * 0.5;
     ui.segmented(
         cx,
         y,
-        cw,
-        &[(ThemePreset::Dark, "Scuro"), (ThemePreset::Light, "Chiaro")],
+        half,
+        &[(ThemePreset::Dark, tr.dark), (ThemePreset::Light, tr.light)],
         state.cfg.theme,
         UiAction::SetTheme,
     );
+    let lx = cx + half + 24.0;
+    let mute = ui.c.mute;
+    ui.text(
+        FontWeight::Regular,
+        BODY,
+        lx,
+        vcenter(y, CTRL_H, BODY),
+        mute,
+        tr.language,
+    );
+    ui.segmented(
+        x1 - half,
+        y,
+        half,
+        &[(Lang::It, "Italiano"), (Lang::En, "English")],
+        lang,
+        UiAction::SetLanguage,
+    );
     y += pitch;
-    ui.row_label(x0, y, "Orientamento");
+    ui.row_label(x0, y, tr.orientation);
     let orients: Vec<(Orientation, &str)> = [
         Orientation::Deg0,
         Orientation::Deg90,
@@ -446,28 +542,56 @@ pub fn render_desktop_window(
     .iter()
     .map(|o| (*o, o.label()))
     .collect();
-    ui.segmented(cx, y, cw, &orients, state.cfg.orientation, UiAction::SetOrientation);
+    ui.segmented(
+        cx,
+        y,
+        cw,
+        &orients,
+        state.cfg.orientation,
+        UiAction::SetOrientation,
+    );
     y += pitch;
 
-    ui.row_label(x0, y, "Sfondo");
+    ui.row_label(x0, y, tr.background);
     let bg_name = state
         .cfg
         .background_path
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()));
-    let pick_w = ui.button_w("Scegli…");
-    let clear_w = ui.button_w("Rimuovi");
+    let pick_w = ui.button_w(tr.choose);
+    let clear_w = ui.button_w(tr.remove);
     let name_w = cw - pick_w - clear_w - 20.0;
     let (name, name_col) = match bg_name {
         Some(n) => (ui.t.fit(FontWeight::Regular, BODY, n, name_w), ui.c.ink),
-        None => ("Tinta del tema".to_string(), ui.c.mute),
+        None => (tr.bg_none.to_string(), ui.c.mute),
     };
-    ui.text(FontWeight::Regular, BODY, cx, vcenter(y, CTRL_H, BODY), name_col, &name);
-    ui.button(x1 - clear_w - pick_w - 8.0, y, pick_w, "Scegli…", UiAction::PickBackground, false);
-    ui.button(x1 - clear_w, y, clear_w, "Rimuovi", UiAction::ClearBackground, false);
+    ui.text(
+        FontWeight::Regular,
+        BODY,
+        cx,
+        vcenter(y, CTRL_H, BODY),
+        name_col,
+        &name,
+    );
+    ui.button(
+        x1 - clear_w - pick_w - 8.0,
+        y,
+        pick_w,
+        tr.choose,
+        UiAction::PickBackground,
+        false,
+    );
+    ui.button(
+        x1 - clear_w,
+        y,
+        clear_w,
+        tr.remove,
+        UiAction::ClearBackground,
+        false,
+    );
     y += pitch;
-    ui.row_label(x0, y, "Velo sullo sfondo");
+    ui.row_label(x0, y, tr.dim);
     let dim = state.cfg.background_dim.min(80);
     ui.slider(
         cx + 2.0,
@@ -482,27 +606,43 @@ pub fn render_desktop_window(
 
     // --- Meteo
     let wx = state.weather;
+    let sky = tr.sky(wx.sky);
     let info = match wx.temp_c {
         Some(t) => format!(
             "{:.0}° · {} · {:.0}° / {:.0}°",
             t,
-            wx.condition,
+            sky,
             wx.min_c.unwrap_or(t),
             wx.max_c.unwrap_or(t)
         ),
-        None => wx.condition.clone(),
+        None => sky.to_string(),
     };
-    y = ui.section(x0, x1, y, "METEO", Some(&info));
-    ui.row_label(x0, y, "Località");
-    let apply_w = ui.button_w("Applica");
+    y = ui.section(x0, x1, y, tr.sec_weather, Some(&info));
+    ui.row_label(x0, y, tr.location);
+    let apply_w = ui.button_w(tr.apply);
     let field_w = cw - apply_w - 8.0;
-    draw_field(&mut ui, cx, y, field_w, state.city_draft, state.city_focused);
-    ui.button(x1 - apply_w, y, apply_w, "Applica", UiAction::ApplyWeatherCity, false);
+    draw_field(
+        &mut ui,
+        cx,
+        y,
+        field_w,
+        state.city_draft,
+        state.city_focused,
+        tr.city_hint,
+    );
+    ui.button(
+        x1 - apply_w,
+        y,
+        apply_w,
+        tr.apply,
+        UiAction::ApplyWeatherCity,
+        false,
+    );
     y += CTRL_H + section_gap;
 
     // --- Collegamento
-    y = ui.section(x0, x1, y, "COLLEGAMENTO", None);
-    ui.row_label(x0, y, "Controller USB");
+    y = ui.section(x0, x1, y, tr.sec_link, None);
+    ui.row_label(x0, y, tr.controller);
     ui.segmented(
         cx,
         y,
@@ -511,13 +651,13 @@ pub fn render_desktop_window(
             (BackendKind::Auto, "Auto"),
             (BackendKind::HlvmaxSerial, "HLVMAX"),
             (BackendKind::Ms9132, "MS9132"),
-            (BackendKind::PreviewOnly, "Solo anteprima"),
+            (BackendKind::PreviewOnly, tr.preview_only),
         ],
         state.cfg.backend,
         UiAction::SetBackend,
     );
     y += pitch;
-    ui.row_label(x0, y, "Animazioni");
+    ui.row_label(x0, y, tr.animations);
     ui.segmented(
         cx,
         y,
@@ -527,7 +667,7 @@ pub fn render_desktop_window(
         UiAction::SetFps,
     );
     y += pitch;
-    ui.row_label(x0, y, "Qualità JPEG");
+    ui.row_label(x0, y, tr.jpeg);
     let q = state.cfg.jpeg_quality.clamp(50, 95);
     ui.slider(
         cx + 2.0,
@@ -541,34 +681,47 @@ pub fn render_desktop_window(
     y += CTRL_H + section_gap;
 
     // --- Sistema
-    y = ui.section(x0, x1, y, "SISTEMA", None);
-    ui.row_label(x0, y, "Sensori");
+    y = ui.section(x0, x1, y, tr.sec_system, None);
+    ui.row_label(x0, y, tr.sensors);
     let (cpu_txt, cpu_dot) = match state.tele.cpu_source {
         CpuSensorSource::Afterburner => ("CPU · MSI Afterburner", ui.c.ok),
         CpuSensorSource::HwInfo => ("CPU · HWiNFO", ui.c.ok),
-        CpuSensorSource::None => ("CPU · apri MSI Afterburner", ui.c.hot),
+        CpuSensorSource::None => (tr.cpu_missing, ui.c.hot),
     };
     let (gpu_txt, gpu_dot) = if state.tele.nvml_active {
         ("GPU · NVML", ui.c.ok)
     } else {
-        ("GPU · non rilevata", ui.c.mute)
+        (tr.gpu_missing, ui.c.mute)
     };
     let ink = ui.c.ink;
     let mut sx = cx;
     sx += ui.status(sx, y, CTRL_H, cpu_dot, cpu_txt, ink) + 24.0;
     sx += ui.status(sx, y, CTRL_H, gpu_dot, gpu_txt, ink) + 24.0;
-    let ram = format!("RAM dell'app {:.0} MB", state.tele.app_ram_mb);
+    let ram = format!("{} {:.0} MB", tr.app_ram, state.tele.app_ram_mb);
     if sx + ui.width(FontWeight::Regular, SMALL, &ram) <= x1 {
         let mute = ui.c.mute;
-        ui.text(FontWeight::Regular, SMALL, sx, vcenter(y, CTRL_H, SMALL), mute, &ram);
+        ui.text(
+            FontWeight::Regular,
+            SMALL,
+            sx,
+            vcenter(y, CTRL_H, SMALL),
+            mute,
+            &ram,
+        );
     }
     y += pitch;
-    ui.row_label(x0, y, "Avvio");
-    let tw = ui.toggle(cx, y, "Con Windows", state.autostart_on, UiAction::ToggleAutostart);
+    ui.row_label(x0, y, tr.startup);
+    let tw = ui.toggle(
+        cx,
+        y,
+        tr.with_windows,
+        state.autostart_on,
+        UiAction::ToggleAutostart,
+    );
     ui.toggle(
         cx + tw + 32.0,
         y,
-        "Ridotto nella tray",
+        tr.to_tray,
         state.cfg.start_minimized,
         UiAction::ToggleStartMinimized,
     );
@@ -577,16 +730,23 @@ pub fn render_desktop_window(
     ui.hline(x0, x1, footer_y - 20.0);
     let mut bx = x0;
     for (label, action) in [
-        ("Riconnetti USB", UiAction::ReconnectUsb),
-        ("Salva PNG", UiAction::SavePng),
-        ("Apri config.toml", UiAction::OpenConfigFile),
+        (tr.reconnect, UiAction::ReconnectUsb),
+        (tr.save_png, UiAction::SavePng),
+        (tr.open_config, UiAction::OpenConfigFile),
     ] {
         let bw = ui.button_w(label);
         ui.button(bx, footer_y, bw, label, action, false);
         bx += bw + 8.0;
     }
-    let quit_w = ui.button_w("Esci");
-    ui.button(x1 - quit_w, footer_y, quit_w, "Esci", UiAction::QuitApp, true);
+    let quit_w = ui.button_w(tr.quit);
+    ui.button(
+        x1 - quit_w,
+        footer_y,
+        quit_w,
+        tr.quit,
+        UiAction::QuitApp,
+        true,
+    );
 
     WindowRenderOut {
         hits: ui.hits,
@@ -615,19 +775,40 @@ fn draw_preview(
         state.preview_h,
         state.preview_rgba,
     );
-    stroke_round_rect(ui.pm, pv_x - 1.0, pv_y - 1.0, pv_w + 2.0, pv_h + 2.0, radius + 1.0, ui.c.line);
+    stroke_round_rect(
+        ui.pm,
+        pv_x - 1.0,
+        pv_y - 1.0,
+        pv_w + 2.0,
+        pv_h + 2.0,
+        radius + 1.0,
+        ui.c.line,
+    );
 
+    let tr = state.cfg.lang().tr();
     let mut caption = format!(
-        "{} × {} · anteprima al {:.0}%",
+        "{} × {} · {} {:.0}%",
         state.cfg.width,
         state.cfg.height,
+        tr.preview_at,
         pv_h / state.cfg.height.max(1) as f32 * 100.0
     );
     if state.cfg.orientation != Orientation::Deg0 {
-        caption.push_str(&format!(" · ruotato {}", state.cfg.orientation.label()));
+        caption.push_str(&format!(
+            " · {} {}",
+            tr.rotated,
+            state.cfg.orientation.label()
+        ));
     }
     let mute = ui.c.mute;
-    ui.text_centered(FontWeight::Regular, 12.0, left_w * 0.5, pv_y + pv_h + 14.0, mute, &caption);
+    ui.text_centered(
+        FontWeight::Regular,
+        12.0,
+        left_w * 0.5,
+        pv_y + pv_h + 14.0,
+        mute,
+        &caption,
+    );
 
     PreviewRect {
         x: pv_x,
@@ -642,24 +823,43 @@ fn draw_titlebar(ui: &mut Ui<'_, '_>, state: &DesktopUiState<'_>, w: f32) {
     let mid = TITLEBAR_H * 0.5;
     let (track, ink, mute) = (ui.c.track, ui.c.ink, ui.c.mute);
     draw_app_mark(ui.pm, 28.0, mid + 1.0, 7.5, 2.4, track, ink);
-    ui.text(FontWeight::Medium, 14.0, 46.0, vcenter(0.0, TITLEBAR_H, 14.0), ink, "MarsDisplay");
+    ui.text(
+        FontWeight::Medium,
+        14.0,
+        46.0,
+        vcenter(0.0, TITLEBAR_H, 14.0),
+        ink,
+        "MarsDisplay",
+    );
     let mut x = 46.0 + ui.width(FontWeight::Medium, 14.0, "MarsDisplay") + 22.0;
 
+    let tr = state.cfg.lang().tr();
     let (status, dot) = if state.paused {
-        ("In pausa".to_string(), ui.c.hot)
-    } else if state.disp.connected && state.disp.tx_fps > 0.5 {
-        (format!("{} · {:.0} FPS", state.disp.label, state.disp.tx_fps), ui.c.ok)
-    } else if state.disp.connected {
-        (state.disp.label.clone(), ui.c.ok)
+        (tr.paused.to_string(), ui.c.hot)
     } else {
-        (state.disp.label.clone(), mute)
+        match &state.disp.link {
+            Link::Connected(name) if state.disp.tx_fps > 0.5 => {
+                (format!("{name} · {:.0} FPS", state.disp.tx_fps), ui.c.ok)
+            }
+            Link::Connected(name) => (name.clone(), ui.c.ok),
+            Link::PreviewOnly => (tr.preview_only.to_string(), mute),
+            Link::Waiting => (tr.usb_waiting.to_string(), mute),
+            Link::Lost => (tr.usb_lost.to_string(), ui.c.hot),
+        }
     };
     x += ui.status(x, 0.0, TITLEBAR_H, dot, &status, mute) + 22.0;
 
     if let Some(msg) = state.notice {
         let max_w = (w - 3.0 * 46.0 - 16.0 - x).max(0.0);
         let msg = ui.t.fit(FontWeight::Regular, SMALL, msg, max_w);
-        ui.text(FontWeight::Regular, SMALL, x, vcenter(0.0, TITLEBAR_H, SMALL), ink, &msg);
+        ui.text(
+            FontWeight::Regular,
+            SMALL,
+            x,
+            vcenter(0.0, TITLEBAR_H, SMALL),
+            ink,
+            &msg,
+        );
     }
 
     // Pulsanti della finestra alla maniera di Windows: riduci, ingrandisci, chiudi nella tray
@@ -708,7 +908,7 @@ fn draw_titlebar(ui: &mut Ui<'_, '_>, state: &DesktopUiState<'_>, w: f32) {
 }
 
 /// Campo di testo della località, con cursore quando è attivo.
-fn draw_field(ui: &mut Ui<'_, '_>, x: f32, y: f32, w: f32, draft: &str, focused: bool) {
+fn draw_field(ui: &mut Ui<'_, '_>, x: f32, y: f32, w: f32, draft: &str, focused: bool, hint: &str) {
     let hov = ui.hovered(x, y, w, CTRL_H);
     round_rect(ui.pm, x, y, w, CTRL_H, RADIUS, ui.c.field);
     let border = if focused {
@@ -724,7 +924,7 @@ fn draw_field(ui: &mut Ui<'_, '_>, x: f32, y: f32, w: f32, draft: &str, focused:
     let max_w = w - 28.0;
     if draft.is_empty() && !focused {
         let mute = ui.c.mute;
-        ui.text(FontWeight::Regular, BODY, tx, ty, mute, "Città, per esempio Milano");
+        ui.text(FontWeight::Regular, BODY, tx, ty, mute, hint);
     } else {
         // Se il testo è più lungo del campo si vede la parte finale, dove si sta scrivendo
         let mut shown: &str = draft;

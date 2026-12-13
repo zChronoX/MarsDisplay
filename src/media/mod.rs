@@ -59,8 +59,8 @@ impl MediaSnapshot {
         Self {
             active: true,
             is_playing: true,
-            title: "Midnight City (Liquid Glass Mix)".to_string(),
-            artist: "M83".to_string(),
+            title: "Afterglow".to_string(),
+            artist: "Nova Lines".to_string(),
             source_app: "Spotify".to_string(),
             platform: MediaPlatform::Spotify,
             position_secs: 118.0,

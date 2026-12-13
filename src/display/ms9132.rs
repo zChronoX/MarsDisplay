@@ -623,7 +623,7 @@ impl Drop for Ms9132Backend {
 impl DisplayBackend for Ms9132Backend {
     fn status_text(&self) -> String {
         if self.handle.is_null() {
-            "MS9132 disconnesso".to_string()
+            "MS9132".to_string()
         } else {
             format!("MS9132 (PID {:04X})", self.pid)
         }

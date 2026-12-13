@@ -22,21 +22,24 @@ pub trait DisplayBackend: Send {
     fn disconnect(&mut self);
 }
 
-#[derive(Debug, Clone)]
-pub struct DisplayStatus {
-    pub connected: bool,
-    pub label: String,
-    pub tx_fps: f32,
+/// Stato del collegamento col pannello; il testo lo sceglie l'interfaccia nella sua lingua.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum Link {
+    /// Controller impostato su "Solo anteprima"
+    PreviewOnly,
+    /// Nessun pannello trovato: si riprova
+    #[default]
+    Waiting,
+    /// Pannello perso durante l'invio: si riconnette
+    Lost,
+    /// Collegato; contiene il nome del dispositivo (es. "HLVMAX (COM4)")
+    Connected(String),
 }
 
-impl Default for DisplayStatus {
-    fn default() -> Self {
-        Self {
-            connected: false,
-            label: "Anteprima · USB in attesa".to_string(),
-            tx_fps: 0.0,
-        }
-    }
+#[derive(Debug, Clone, Default)]
+pub struct DisplayStatus {
+    pub link: Link,
+    pub tx_fps: f32,
 }
 
 #[derive(Default)]
@@ -108,14 +111,12 @@ impl DisplayOutputHandle {
     }
 }
 
-fn set_status(inner: &Inner, connected: bool, label: String, tx_fps: f32) {
-    inner.connected.store(connected, Ordering::Relaxed);
+fn set_status(inner: &Inner, link: Link, tx_fps: f32) {
+    inner
+        .connected
+        .store(matches!(link, Link::Connected(_)), Ordering::Relaxed);
     if let Ok(mut st) = inner.status.lock() {
-        *st = DisplayStatus {
-            connected,
-            label,
-            tx_fps,
-        };
+        *st = DisplayStatus { link, tx_fps };
     }
 }
 
@@ -143,16 +144,16 @@ fn writer_loop(inner: Arc<Inner>, shared: Arc<Shared>) {
         }
 
         if cfg.backend == BackendKind::PreviewOnly {
-            set_status(&inner, false, "Solo anteprima".to_string(), 0.0);
+            set_status(&inner, Link::PreviewOnly, 0.0);
         } else if backend.is_none() && Instant::now() >= next_probe {
             backend = try_open_backend(&cfg);
             match &backend {
-                Some(b) => set_status(&inner, true, b.status_text(), 0.0),
+                Some(b) => set_status(&inner, Link::Connected(b.status_text()), 0.0),
                 None => {
                     // Senza pannello collegato: 2 s, poi sempre più di rado fino a 10 s
                     next_probe = Instant::now() + probe_interval;
                     probe_interval = (probe_interval * 2).min(Duration::from_secs(10));
-                    set_status(&inner, false, "Anteprima · USB in attesa".to_string(), 0.0);
+                    set_status(&inner, Link::Waiting, 0.0);
                 }
             }
         }
@@ -184,7 +185,7 @@ fn writer_loop(inner: Arc<Inner>, shared: Arc<Shared>) {
                         let fps = sent as f32 / dt;
                         sent = 0;
                         fps_window = Instant::now();
-                        set_status(&inner, true, b.status_text(), fps);
+                        set_status(&inner, Link::Connected(b.status_text()), fps);
                     }
                 }
                 Err(_) => {
@@ -192,12 +193,7 @@ fn writer_loop(inner: Arc<Inner>, shared: Arc<Shared>) {
                     backend = None;
                     next_probe = Instant::now() + Duration::from_secs(1);
                     probe_interval = Duration::from_secs(2);
-                    set_status(
-                        &inner,
-                        false,
-                        "USB disconnesso · riconnessione…".to_string(),
-                        0.0,
-                    );
+                    set_status(&inner, Link::Lost, 0.0);
                 }
             }
         }

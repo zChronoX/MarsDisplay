@@ -40,7 +40,7 @@ pub fn spawn_weather_poller(trigger: Arc<WeatherTrigger>, shared: Arc<Shared>) {
                             let mut w = shared.weather.get();
                             if w.city != city || !w.ok {
                                 w.city = city.clone();
-                                w.condition = "Offline".to_string();
+                                w.sky = crate::i18n::Sky::Offline;
                                 w.ok = false;
                                 shared.weather.set(w);
                                 shared.wake();

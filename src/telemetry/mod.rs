@@ -26,12 +26,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 pub use snapshot::{CpuSensorSource, TelemetrySnapshot};
-use snapshot::{History, HISTORY_LEN};
-
-fn push(buf: &mut History, val: f32) {
-    buf.copy_within(1.., 0);
-    buf[HISTORY_LEN - 1] = val;
-}
 
 pub struct TelemetryCollector {
     system: SystemCollector,
@@ -41,10 +35,6 @@ pub struct TelemetryCollector {
     nvml: Option<NvmlCollector>,
     nvml_retry: Instant,
     ping: Option<Arc<Mutex<Option<u32>>>>,
-    cpu_history: History,
-    gpu_history: History,
-    net_down_history: History,
-    net_up_history: History,
 }
 
 impl TelemetryCollector {
@@ -60,10 +50,6 @@ impl TelemetryCollector {
             nvml,
             nvml_retry: Instant::now(),
             ping,
-            cpu_history: [0.0; HISTORY_LEN],
-            gpu_history: [0.0; HISTORY_LEN],
-            net_down_history: [0.0; HISTORY_LEN],
-            net_up_history: [0.0; HISTORY_LEN],
         }
     }
 
@@ -108,11 +94,6 @@ impl TelemetryCollector {
             })
             .unwrap_or_else(|| "GPU".to_string());
 
-        push(&mut self.cpu_history, sys.cpu_usage_pct);
-        push(&mut self.gpu_history, gpu_usage_pct.unwrap_or(0.0));
-        push(&mut self.net_down_history, sys.net_down_kbps);
-        push(&mut self.net_up_history, sys.net_up_kbps);
-
         TelemetrySnapshot {
             cpu_usage_pct: sys.cpu_usage_pct,
             cpu_temp_c,
@@ -147,10 +128,6 @@ impl TelemetryCollector {
                 .as_ref()
                 .and_then(|p| p.lock().ok().and_then(|g| *g)),
             nvml_active: self.nvml.is_some(),
-            cpu_history: self.cpu_history,
-            gpu_history: self.gpu_history,
-            net_down_history: self.net_down_history,
-            net_up_history: self.net_up_history,
             app_ram_mb: process_ram_mb(),
         }
     }
