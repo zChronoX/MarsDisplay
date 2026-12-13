@@ -4,13 +4,15 @@ use crate::app::Shared;
 use crate::autostart;
 use crate::config::{AppConfig, ThemePreset};
 use crate::display::DisplayOutputHandle;
-use crate::render::draw::{draw_circle, draw_pill, draw_rounded_rgba_image};
+use crate::render::draw::{draw_rounded_rgba_image, round_rect};
+use crate::render::icons::draw_app_mark;
+use crate::render::theme::Rgba;
 use crate::render::text::TextRenderer;
 use crate::telemetry::weather::WeatherTrigger;
 use crate::telemetry::TelemetrySnapshot;
 use crate::ui::window::{
     render_desktop_window, DesktopUiState, HitTarget, PreviewRect, SliderKind, UiAction,
-    DEFAULT_LOGICAL_H, DEFAULT_LOGICAL_W, MIN_LOGICAL_H, MIN_LOGICAL_W,
+    DEFAULT_LOGICAL_H, DEFAULT_LOGICAL_W, MIN_LOGICAL_H, MIN_LOGICAL_W, TITLEBAR_H,
 };
 use crate::util::wide;
 use std::cell::RefCell;
@@ -162,7 +164,7 @@ pub fn run_app(
         .expect("create tray window")
     };
 
-    let tray_icon = create_liquid_glass_tray_icon();
+    let tray_icon = create_tray_icon();
     add_tray_icon(tray_hwnd, tray_icon);
 
     let city_draft = initial_cfg.weather_city.clone();
@@ -937,7 +939,7 @@ unsafe extern "system" fn ui_wnd_proc(
                     .map(|rt| rt.ui_hits.iter().any(|h| h.contains(pos.0, pos.1)))
                     .unwrap_or(false)
             });
-            if !hit_any && pos.1 <= 56.0 {
+            if !hit_any && pos.1 <= TITLEBAR_H {
                 handle_ui_action(UiAction::ToggleMaximize);
             }
             LRESULT(0)
@@ -971,7 +973,7 @@ unsafe extern "system" fn ui_wnd_proc(
 
             if let Some(act) = matched {
                 handle_ui_action(act);
-            } else if pos.1 <= 56.0 && !IsZoomed(hwnd).as_bool() {
+            } else if pos.1 <= TITLEBAR_H && !IsZoomed(hwnd).as_bool() {
                 let _ = ReleaseCapture();
                 let _ = SendMessageW(
                     hwnd,
@@ -1220,7 +1222,7 @@ fn add_tray_icon(hwnd: HWND, hicon: HICON) {
         hIcon: hicon,
         ..Default::default()
     };
-    let tip = wide("MarsDisplay · Liquid Glass LCD Controller");
+    let tip = wide("MarsDisplay · pannello del case");
     let copy_len = tip.len().min(nid.szTip.len() - 1);
     nid.szTip[..copy_len].copy_from_slice(&tip[..copy_len]);
     unsafe {
@@ -1240,32 +1242,20 @@ fn remove_tray_icon(hwnd: HWND) {
     }
 }
 
-fn create_liquid_glass_tray_icon() -> HICON {
+/// Icona della tray: il marchio dell'app (un piccolo gauge) su un quadrato scuro.
+fn create_tray_icon() -> HICON {
     let size = 32u32;
     let mut pm = tiny_skia::Pixmap::new(size, size).expect("tray icon pixmap");
     let mut mut_pm = pm.as_mut();
-    draw_pill(
-        &mut mut_pm,
-        2.0,
-        2.0,
-        28.0,
-        28.0,
-        crate::render::theme::Rgba::rgb(12, 24, 48),
-        crate::render::theme::Rgba::new(255, 255, 255, 160),
-    );
-    draw_circle(
+    round_rect(&mut mut_pm, 1.0, 1.0, 30.0, 30.0, 7.0, Rgba::rgb(0x11, 0x13, 0x16));
+    draw_app_mark(
         &mut mut_pm,
         16.0,
-        16.0,
-        7.0,
-        crate::render::theme::Rgba::rgb(96, 165, 250),
-    );
-    draw_circle(
-        &mut mut_pm,
-        13.5,
-        13.5,
-        2.4,
-        crate::render::theme::Rgba::new(255, 255, 255, 210),
+        17.0,
+        9.0,
+        3.2,
+        Rgba::rgb(0x3A, 0x3F, 0x47),
+        Rgba::rgb(0xF1, 0xF2, 0xF4),
     );
 
     let mut bgra = vec![0u8; (size * size * 4) as usize];

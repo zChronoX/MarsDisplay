@@ -1,21 +1,30 @@
+//! Finestra delle impostazioni, nello stesso stile del pannello "Telemetria".
+//!
+//! A sinistra l'anteprima del pannello su un fondo appena più scuro; a destra le impostazioni
+//! divise in fasce (titolo maiuscolo spaziato + linea sottile), ogni riga con l'etichetta a
+//! sinistra e il controllo a destra. Colori presi da `PanelPalette`: la finestra segue il tema
+//! scelto per il pannello. Nessun vetro, gradiente o ombra: linee da 1 px, inchiostro e grigi.
+
 use crate::config::{AppConfig, BackendKind, Orientation, ThemePreset};
 use crate::display::DisplayStatus;
 use crate::render::draw::{
-    draw_ambient_background, draw_circle, draw_glass_card, draw_pill, draw_progress_bar,
-    draw_rounded_rgba_image,
+    draw_circle, draw_rounded_rgba_image, fill_rect, round_rect, stroke_line, stroke_round_rect,
 };
-use crate::render::icons::{draw_traffic_light, TrafficLightKind};
+use crate::render::icons::draw_app_mark;
 use crate::render::text::{FontWeight, TextRenderer};
-use crate::render::theme::{GlassTheme, Rgba};
+use crate::render::theme::{PanelPalette, Rgba};
 use crate::telemetry::weather::WeatherSnapshot;
 use crate::telemetry::CpuSensorSource;
 use crate::telemetry::TelemetrySnapshot;
 use std::path::Path;
+use tiny_skia::PixmapMut;
 
 pub const DEFAULT_LOGICAL_W: u32 = 1080;
 pub const DEFAULT_LOGICAL_H: u32 = 840;
 pub const MIN_LOGICAL_W: u32 = 880;
 pub const MIN_LOGICAL_H: u32 = 700;
+/// Altezza della barra del titolo: sotto questa quota si trascina la finestra.
+pub const TITLEBAR_H: f32 = 48.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiAction {
@@ -46,6 +55,7 @@ pub enum SliderKind {
     JpegQuality,
 }
 
+/// Zona cliccabile. Per i cursori la traccia va da `x + 8` a `x + w - 8`.
 #[derive(Debug, Clone)]
 pub struct HitTarget {
     pub x: f32,
@@ -93,987 +103,642 @@ pub struct DesktopUiState<'a> {
     pub autostart_on: bool,
 }
 
-pub fn render_desktop_window(
-    pixmap: &mut tiny_skia::PixmapMut<'_>,
-    text: &mut TextRenderer,
-    state: &DesktopUiState<'_>,
-) -> WindowRenderOut {
-    let mut hits = Vec::with_capacity(34);
-    let theme = GlassTheme::from_config(state.cfg);
-    draw_ambient_background(pixmap, &theme, None);
+// ------------------------------------------------------------------------------ misure
 
-    let w = (pixmap.width() as f32).max(MIN_LOGICAL_W as f32);
-    let h = (pixmap.height() as f32).max(MIN_LOGICAL_H as f32);
+const CTRL_H: f32 = 32.0;
+const RADIUS: f32 = 6.0;
+const HEAD_H: f32 = 34.0;
+const LABEL_COL: f32 = 136.0;
+const BODY: f32 = 13.0;
+const SMALL: f32 = 12.5;
+const SECTION_LABEL: f32 = 11.0;
+const SECTION_TRACKING: f32 = 1.32;
+const MAX_RIGHT_W: f32 = 720.0;
 
-    // -----------------------------------------------------------------------
-    // Titlebar (y = 0..56): Logo & Status on LEFT, Apple Traffic Lights on RIGHT
-    // -----------------------------------------------------------------------
-    draw_pill(
-        pixmap,
-        22.0,
-        15.0,
-        26.0,
-        26.0,
-        theme
-            .accent
-            .with_alpha(if theme.is_light { 36 } else { 52 }),
-        theme.pill_border,
-    );
-    draw_circle(pixmap, 35.0, 28.0, 5.0, theme.accent);
+/// Colori della finestra: quelli del pannello più tre toni di servizio.
+struct Colors {
+    bg: Rgba,
+    ink: Rgba,
+    mute: Rgba,
+    track: Rgba,
+    line: Rgba,
+    hot: Rgba,
+    /// Fondo della colonna con l'anteprima
+    stage: Rgba,
+    /// Fondo dei controlli sotto il mouse
+    soft: Rgba,
+    /// Fondo del campo di testo
+    field: Rgba,
+    /// Pallino "funziona"
+    ok: Rgba,
+}
 
-    text.draw_text(
-        pixmap,
-        FontWeight::Medium,
-        15.5,
-        58.0,
-        18.0,
-        theme.text_primary,
-        "MarsDisplay",
-    );
+impl Colors {
+    fn for_preset(t: ThemePreset) -> Self {
+        let p = PanelPalette::for_preset(t);
+        let (stage, soft, field, ok) = match t {
+            ThemePreset::Dark => (
+                Rgba::rgb(0x0B, 0x0C, 0x0E),
+                Rgba::rgb(0x1C, 0x1F, 0x24),
+                Rgba::rgb(0x0B, 0x0C, 0x0E),
+                Rgba::rgb(0x5F, 0xBF, 0x8A),
+            ),
+            ThemePreset::Light => (
+                Rgba::rgb(0xE6, 0xE8, 0xEC),
+                Rgba::rgb(0xE4, 0xE7, 0xEB),
+                Rgba::rgb(0xFF, 0xFF, 0xFF),
+                Rgba::rgb(0x1D, 0x8A, 0x56),
+            ),
+        };
+        Self {
+            bg: p.bg,
+            ink: p.ink,
+            mute: p.mute,
+            track: p.track,
+            line: p.line,
+            hot: p.hot,
+            stage,
+            soft,
+            field,
+            ok,
+        }
+    }
+}
 
-    let status_txt = if state.paused {
-        "In pausa".to_string()
-    } else if state.disp.connected && state.disp.tx_fps > 0.5 {
-        format!("{} · {:.0} FPS", state.disp.label, state.disp.tx_fps)
-    } else {
-        state.disp.label.clone()
-    };
-    let status_w =
-        (text.measure_width(FontWeight::Regular, 12.0, &status_txt) + 34.0).clamp(140.0, 340.0);
-    let status_x = 170.0;
-    draw_pill(
-        pixmap,
-        status_x,
-        15.0,
-        status_w,
-        26.0,
-        theme.pill_fill,
-        theme.pill_border,
-    );
-    let dot_col = if state.paused {
-        theme.warning
-    } else if state.disp.connected {
-        theme.success
-    } else {
-        theme.accent
-    };
-    draw_circle(pixmap, status_x + 13.0, 28.0, 3.8, dot_col);
-    text.draw_text_clipped(
-        pixmap,
-        FontWeight::Regular,
-        12.0,
-        status_x + 24.0,
-        20.5,
-        theme.text_secondary,
-        &status_txt,
-        status_x + 24.0,
-        status_x + status_w - 10.0,
-    );
+/// Contesto di disegno: superficie, testo, colori, mouse e zone cliccabili raccolte.
+struct Ui<'a, 'b> {
+    pm: &'a mut PixmapMut<'b>,
+    t: &'a mut TextRenderer,
+    c: Colors,
+    hover: Option<(f32, f32)>,
+    hits: Vec<HitTarget>,
+}
 
-    if let Some(msg) = state.notice {
-        text.draw_text_clipped(
-            pixmap,
-            FontWeight::Regular,
-            12.0,
-            status_x + status_w + 14.0,
-            20.5,
-            theme.accent,
-            msg,
-            status_x + status_w + 14.0,
-            w - 106.0,
-        );
+/// Quota del testo perché stia centrato in verticale in una riga alta `h`.
+fn vcenter(y: f32, h: f32, size: f32) -> f32 {
+    y + (h - size * 1.25) * 0.5
+}
+
+impl Ui<'_, '_> {
+    fn hovered(&self, x: f32, y: f32, w: f32, h: f32) -> bool {
+        self.hover
+            .is_some_and(|(hx, hy)| hx >= x && hx <= x + w && hy >= y && hy <= y + h)
     }
 
-    // Apple Traffic Lights on TOP-RIGHT: Yellow (Minimize), Green (Maximize), Red (Close to Tray)
-    let tl_cy = 28.0;
-    let tl_r = 7.0;
-    let tl_group_hover = is_hovered(state.hover_pos, w - 92.0, 14.0, 76.0, 28.0);
-    let tl_defs = [
-        (
-            w - 76.0,
-            TrafficLightKind::Minimize,
-            UiAction::MinimizeWindow,
-        ),
-        (
-            w - 54.0,
-            TrafficLightKind::Maximize {
-                is_maximized: state.is_maximized,
-            },
-            UiAction::ToggleMaximize,
-        ),
-        (w - 32.0, TrafficLightKind::Close, UiAction::MinimizeToTray),
-    ];
-    for (cx, kind, action) in tl_defs {
-        draw_traffic_light(pixmap, cx, tl_cy, tl_r, kind, tl_group_hover);
-        hits.push(HitTarget {
-            x: cx - 10.0,
-            y: tl_cy - 10.0,
-            w: 20.0,
-            h: 20.0,
+    fn hit(&mut self, x: f32, y: f32, w: f32, h: f32, action: UiAction) {
+        self.hits.push(HitTarget {
+            x,
+            y,
+            w,
+            h,
             action,
             slider: None,
         });
     }
 
-    // -----------------------------------------------------------------------
-    // Responsive Two-Column Layout (y = 62 .. h - 22)
-    // -----------------------------------------------------------------------
-    let pad = 22.0;
-    let top_y = 62.0;
-    let col_gap = 20.0;
-    let content_h = (h - top_y - 22.0).max(600.0);
+    fn hline(&mut self, x0: f32, x1: f32, y: f32) {
+        fill_rect(self.pm, x0, y.floor(), x1 - x0, 1.0, self.c.line);
+    }
 
-    let aspect = (state.cfg.width.max(1) as f32) / (state.cfg.height.max(1) as f32);
-    let min_right_w = 520.0;
-    let max_left_w = (w - pad * 2.0 - col_gap - min_right_w).max(260.0);
-    let max_pv_w = (max_left_w - 52.0).max(190.0);
-    let max_pv_h = (content_h - 62.0).clamp(400.0, 960.0);
+    fn text(&mut self, w: FontWeight, size: f32, x: f32, y: f32, col: Rgba, s: &str) {
+        self.t.draw_text(self.pm, w, size, x, y, col, s);
+    }
 
-    let mut pv_h = max_pv_h;
-    let mut pv_w = pv_h * aspect;
+    fn text_right(&mut self, w: FontWeight, size: f32, x: f32, y: f32, col: Rgba, s: &str) {
+        self.t.draw_text_right(self.pm, w, size, x, y, col, s);
+    }
+
+    fn text_centered(&mut self, w: FontWeight, size: f32, cx: f32, y: f32, col: Rgba, s: &str) {
+        self.t.draw_text_centered(self.pm, w, size, cx, y, col, s);
+    }
+
+    fn width(&mut self, w: FontWeight, size: f32, s: &str) -> f32 {
+        self.t.measure_width(w, size, s)
+    }
+
+    /// Titolo di una fascia, maiuscolo e spaziato come sul pannello, con la linea sotto.
+    /// `info` va a destra, in grigio. Restituisce la quota della prima riga.
+    fn section(&mut self, x0: f32, x1: f32, y: f32, title: &str, info: Option<&str>) -> f32 {
+        self.t.set_tracking(SECTION_TRACKING);
+        let mute = self.c.mute;
+        self.text(FontWeight::Medium, SECTION_LABEL, x0, y, mute, title);
+        self.t.set_tracking(0.0);
+        if let Some(info) = info {
+            let max_w = (x1 - x0) * 0.6;
+            let s = self.t.fit(FontWeight::Regular, SMALL, info, max_w);
+            self.text_right(FontWeight::Regular, SMALL, x1, y - 1.0, mute, &s);
+        }
+        self.hline(x0, x1, y + 22.0);
+        y + HEAD_H
+    }
+
+    fn row_label(&mut self, x: f32, y: f32, label: &str) {
+        let mute = self.c.mute;
+        self.text(FontWeight::Regular, BODY, x, vcenter(y, CTRL_H, BODY), mute, label);
+    }
+
+    /// Controllo a segmenti: il segmento scelto è pieno d'inchiostro, come gli archi del pannello.
+    fn segmented<T: Copy + PartialEq>(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        items: &[(T, &str)],
+        current: T,
+        action: impl Fn(T) -> UiAction,
+    ) {
+        // Segmenti uguali se le scritte ci stanno, altrimenti larghi in proporzione alle scritte
+        let n = items.len().max(1) as f32;
+        let natural: Vec<f32> = items
+            .iter()
+            .map(|(_, l)| self.width(FontWeight::Medium, SMALL, l) + 20.0)
+            .collect();
+        let widest = natural.iter().cloned().fold(0.0, f32::max);
+        let widths: Vec<f32> = if widest * n <= w {
+            vec![w / n; items.len()]
+        } else {
+            let extra = (w - natural.iter().sum::<f32>()) / n;
+            natural.iter().map(|nw| nw + extra).collect()
+        };
+        let starts: Vec<f32> = widths
+            .iter()
+            .scan(x, |acc, sw| {
+                let s = *acc;
+                *acc += sw;
+                Some(s)
+            })
+            .collect();
+        let sel_idx = items.iter().position(|(v, _)| *v == current);
+        let hov_idx = (0..items.len()).find(|&i| self.hovered(starts[i], y, widths[i], CTRL_H));
+        for (i, (v, label)) in items.iter().enumerate() {
+            let (sx, seg_w) = (starts[i], widths[i]);
+            let selected = sel_idx == Some(i);
+            if selected {
+                round_rect(self.pm, sx, y, seg_w, CTRL_H, RADIUS, self.c.ink);
+            } else if hov_idx == Some(i) {
+                round_rect(self.pm, sx + 1.0, y + 1.0, seg_w - 2.0, CTRL_H - 2.0, RADIUS - 1.0, self.c.soft);
+            }
+            // Separatori solo tra due segmenti non scelti
+            if i > 0 && !selected && sel_idx != Some(i - 1) {
+                let lx = sx.floor();
+                fill_rect(self.pm, lx, y + 8.0, 1.0, CTRL_H - 16.0, self.c.line);
+            }
+            let (weight, col) = if selected {
+                (FontWeight::Medium, self.c.bg)
+            } else if hov_idx == Some(i) {
+                (FontWeight::Regular, self.c.ink)
+            } else {
+                (FontWeight::Regular, self.c.mute)
+            };
+            let fitted = self.t.fit(weight, SMALL, label, seg_w - 12.0);
+            self.text_centered(weight, SMALL, sx + seg_w * 0.5, vcenter(y, CTRL_H, SMALL), col, &fitted);
+            self.hit(sx, y, seg_w, CTRL_H, action(*v));
+        }
+        stroke_round_rect(self.pm, x, y, w, CTRL_H, RADIUS, self.c.line);
+    }
+
+    /// Pulsante a contorno. `danger`: al passaggio del mouse diventa arancione.
+    fn button(&mut self, x: f32, y: f32, w: f32, label: &str, action: UiAction, danger: bool) {
+        let hov = self.hovered(x, y, w, CTRL_H);
+        let (border, col) = match (hov, danger) {
+            (true, true) => (self.c.hot, self.c.hot),
+            (true, false) => (self.c.mute, self.c.ink),
+            _ => (self.c.line, self.c.ink),
+        };
+        if hov {
+            round_rect(self.pm, x, y, w, CTRL_H, RADIUS, self.c.soft);
+        }
+        stroke_round_rect(self.pm, x, y, w, CTRL_H, RADIUS, border);
+        self.text_centered(FontWeight::Regular, SMALL, x + w * 0.5, vcenter(y, CTRL_H, SMALL), col, label);
+        self.hit(x, y, w, CTRL_H, action);
+    }
+
+    fn button_w(&mut self, label: &str) -> f32 {
+        (self.width(FontWeight::Regular, SMALL, label) + 32.0).max(88.0)
+    }
+
+    /// Cursore: traccia da 4 px come le barre del pannello, valore a destra.
+    #[allow(clippy::too_many_arguments)]
+    fn slider(&mut self, x: f32, y: f32, w: f32, frac: f32, value: &str, kind: SliderKind, action: UiAction) {
+        let value_w = 52.0;
+        let tw = (w - value_w).max(60.0);
+        let cy = y + CTRL_H * 0.5;
+        let frac = frac.clamp(0.0, 1.0);
+        round_rect(self.pm, x, cy - 2.0, tw, 4.0, 2.0, self.c.track);
+        if frac > 0.0 {
+            round_rect(self.pm, x, cy - 2.0, (tw * frac).max(4.0), 4.0, 2.0, self.c.ink);
+        }
+        let hov = self.hovered(x - 8.0, y, tw + 16.0, CTRL_H);
+        let kx = x + tw * frac;
+        if hov {
+            draw_circle(self.pm, kx, cy, 11.0, self.c.ink.with_alpha(40));
+        }
+        draw_circle(self.pm, kx, cy, 7.0, self.c.ink);
+        let ink = self.c.ink;
+        self.text_right(FontWeight::Regular, BODY, x + w, vcenter(y, CTRL_H, BODY), ink, value);
+        self.hits.push(HitTarget {
+            x: x - 8.0,
+            y,
+            w: tw + 16.0,
+            h: CTRL_H,
+            action,
+            slider: Some(kind),
+        });
+    }
+
+    /// Interruttore con etichetta a destra; tutta la coppia è cliccabile.
+    fn toggle(&mut self, x: f32, y: f32, label: &str, on: bool, action: UiAction) -> f32 {
+        let (sw, sh) = (34.0, 20.0);
+        let sy = y + (CTRL_H - sh) * 0.5;
+        let label_w = self.width(FontWeight::Regular, BODY, label);
+        let total = sw + 10.0 + label_w;
+        let hov = self.hovered(x, y, total, CTRL_H);
+        let (track, knob, kx) = if on {
+            (self.c.ink, self.c.bg, x + sw - sh * 0.5)
+        } else {
+            (if hov { self.c.line } else { self.c.track }, self.c.mute, x + sh * 0.5)
+        };
+        round_rect(self.pm, x, sy, sw, sh, sh * 0.5, track);
+        draw_circle(self.pm, kx, sy + sh * 0.5, 7.0, knob);
+        let col = if on || hov { self.c.ink } else { self.c.mute };
+        self.text(FontWeight::Regular, BODY, x + sw + 10.0, vcenter(y, CTRL_H, BODY), col, label);
+        self.hit(x, y, total, CTRL_H, action);
+        total
+    }
+
+    /// Pallino colorato + testo; restituisce la larghezza occupata.
+    fn status(&mut self, x: f32, y: f32, h: f32, dot: Rgba, label: &str, col: Rgba) -> f32 {
+        draw_circle(self.pm, x + 3.5, y + h * 0.5, 3.5, dot);
+        self.text(FontWeight::Regular, SMALL, x + 13.0, vcenter(y, h, SMALL), col, label);
+        13.0 + self.width(FontWeight::Regular, SMALL, label)
+    }
+}
+
+// ----------------------------------------------------------------------------- finestra
+
+pub fn render_desktop_window(
+    pixmap: &mut PixmapMut<'_>,
+    text: &mut TextRenderer,
+    state: &DesktopUiState<'_>,
+) -> WindowRenderOut {
+    let w = (pixmap.width() as f32).max(MIN_LOGICAL_W as f32);
+    let h = (pixmap.height() as f32).max(MIN_LOGICAL_H as f32);
+    let mut ui = Ui {
+        pm: pixmap,
+        t: text,
+        c: Colors::for_preset(state.cfg.theme),
+        hover: state.hover_pos,
+        hits: Vec::with_capacity(40),
+    };
+    ui.pm.fill(ui.c.bg.to_skia());
+
+    // Colonna dell'anteprima: altezza piena, larghezza secondo le proporzioni del pannello
+    let aspect = state.cfg.width.max(1) as f32 / state.cfg.height.max(1) as f32;
+    let max_pv_h = h - TITLEBAR_H - 28.0 - 44.0;
+    let max_pv_w = (w - 560.0 - 64.0).max(200.0);
+    let (mut pv_w, mut pv_h) = (max_pv_h * aspect, max_pv_h);
     if pv_w > max_pv_w {
         pv_w = max_pv_w;
         pv_h = pv_w / aspect;
     }
+    let left_w = (pv_w + 64.0).max(280.0).round();
+    fill_rect(ui.pm, 0.0, TITLEBAR_H, left_w, h - TITLEBAR_H, ui.c.stage);
+    fill_rect(ui.pm, left_w, TITLEBAR_H, 1.0, h - TITLEBAR_H, ui.c.line);
 
-    let left_w = (pv_w + 56.0).max(270.0).min(max_left_w);
-    let left_h = content_h;
-    draw_glass_card(pixmap, pad, top_y, left_w, left_h, 26.0, &theme, false);
+    let preview_rect = draw_preview(&mut ui, state, left_w, pv_w, pv_h);
+    draw_titlebar(&mut ui, state, w);
 
-    let pv_x = pad + (left_w - pv_w) * 0.5;
-    let pv_y = top_y + ((left_h - 34.0 - pv_h) * 0.5).max(16.0);
-    let bezel_r = (pv_w * 0.085).clamp(14.0, 26.0);
+    // Colonna delle impostazioni
+    let x0 = left_w + 40.0;
+    let x1 = (w - 40.0).min(x0 + MAX_RIGHT_W);
+    let footer_y = h - 24.0 - CTRL_H;
+    let top = TITLEBAR_H + 28.0;
 
-    draw_glass_card(
-        pixmap,
-        pv_x - 4.0,
-        pv_y - 4.0,
-        pv_w + 8.0,
-        pv_h + 8.0,
-        bezel_r + 2.0,
-        &theme,
-        true,
+    // Spaziatura verticale: 10 righe in 4 fasce; si stringe se la finestra è bassa
+    let (rows, inner_gaps, section_gaps) = (10.0f32, 6.0f32, 3.0f32);
+    let avail = footer_y - 28.0 - top;
+    let base = 4.0 * HEAD_H + rows * CTRL_H;
+    let gap = ((avail - base - section_gaps * 18.0) / inner_gaps).clamp(4.0, 16.0);
+    let pitch = CTRL_H + gap;
+    let section_gap = (gap * 2.5).max(18.0);
+    let cx = x0 + LABEL_COL;
+    let cw = x1 - cx;
+
+    // --- Pannello
+    let mut y = ui.section(x0, x1, top, "PANNELLO", None);
+    ui.row_label(x0, y, "Tema");
+    ui.segmented(
+        cx,
+        y,
+        cw,
+        &[(ThemePreset::Dark, "Scuro"), (ThemePreset::Light, "Chiaro")],
+        state.cfg.theme,
+        UiAction::SetTheme,
     );
-    draw_rounded_rgba_image(
-        pixmap,
-        pv_x,
-        pv_y,
-        pv_w,
-        pv_h,
-        bezel_r,
-        state.preview_w,
-        state.preview_h,
-        state.preview_rgba,
-    );
+    y += pitch;
+    ui.row_label(x0, y, "Orientamento");
+    let orients: Vec<(Orientation, &str)> = [
+        Orientation::Deg0,
+        Orientation::Deg90,
+        Orientation::Deg180,
+        Orientation::Deg270,
+    ]
+    .iter()
+    .map(|o| (*o, o.label()))
+    .collect();
+    ui.segmented(cx, y, cw, &orients, state.cfg.orientation, UiAction::SetOrientation);
+    y += pitch;
 
-    let pv_caption = format!(
-        "{}×{} · {} FPS · {} · scala {:.0}%",
-        state.cfg.width,
-        state.cfg.height,
-        state.cfg.fps,
-        state.cfg.orientation.label(),
-        (pv_h / state.cfg.height.max(1) as f32) * 100.0
-    );
-    text.draw_text_centered(
-        pixmap,
-        FontWeight::Regular,
-        12.5,
-        pad + left_w * 0.5,
-        pv_y + pv_h + 14.0,
-        theme.text_muted,
-        &pv_caption,
-    );
-
-    let preview_rect = PreviewRect {
-        x: pv_x,
-        y: pv_y,
-        w: pv_w,
-        h: pv_h,
-        radius: bezel_r,
-    };
-
-    // -----------------------------------------------------------------------
-    // Right Column: 3 Refined Settings Glass Cards
-    // -----------------------------------------------------------------------
-    let rx = pad + left_w + col_gap;
-    let rw = (w - rx - pad).max(min_right_w);
-    let card_gap = 14.0;
-    let extra_h = (content_h - 616.0).max(0.0);
-
-    let c1_h = 178.0 + extra_h * 0.25;
-    let c2_h = 262.0 + extra_h * 0.45;
-    let c3_h = (content_h - c1_h - c2_h - card_gap * 2.0).max(166.0);
-
-    // -----------------------------------------------------------------------
-    // Card 1: Tema & Sfondo
-    // -----------------------------------------------------------------------
-    let c1_y = top_y;
-    draw_glass_card(pixmap, rx, c1_y, rw, c1_h, 24.0, &theme, false);
-
-    text.draw_text(
-        pixmap,
-        FontWeight::Medium,
-        11.5,
-        rx + 20.0,
-        c1_y + 16.0,
-        theme.text_muted,
-        "TEMA DEL PANNELLO",
-    );
-
-    let themes = [
-        (
-            ThemePreset::Dark,
-            "Telemetria scuro",
-            Rgba::rgb(0x11, 0x13, 0x16),
-        ),
-        (
-            ThemePreset::Light,
-            "Telemetria chiaro",
-            Rgba::rgb(0xF2, 0xF3, 0xF5),
-        ),
-    ];
-    let th_w = (rw - 40.0 - 8.0) / 2.0;
-    let th_y = c1_y + 38.0;
-    for (i, (t, label, swatch)) in themes.iter().enumerate() {
-        let bx = rx + 20.0 + i as f32 * (th_w + 8.0);
-        draw_theme_pill(
-            pixmap,
-            text,
-            &theme,
-            bx,
-            th_y,
-            th_w,
-            34.0,
-            label,
-            *swatch,
-            state.cfg.theme == *t,
-            state.hover_pos,
-        );
-        hits.push(HitTarget {
-            x: bx,
-            y: th_y,
-            w: th_w,
-            h: 34.0,
-            action: UiAction::SetTheme(*t),
-            slider: None,
-        });
-    }
-
-    // Custom Background + GIF row
-    let bg_lbl_y = c1_y + (c1_h * 0.49).max(86.0);
-    text.draw_text(
-        pixmap,
-        FontWeight::Medium,
-        11.5,
-        rx + 20.0,
-        bg_lbl_y,
-        theme.text_muted,
-        "SFONDO PERSONALIZZATO (IMG / GIF)",
-    );
-
+    ui.row_label(x0, y, "Sfondo");
     let bg_name = state
         .cfg
         .background_path
         .as_deref()
         .filter(|s| !s.trim().is_empty())
-        .and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()))
-        .unwrap_or("Sfondo tema");
-    text.draw_text_right(
-        pixmap,
-        FontWeight::Regular,
-        11.5,
-        rx + rw - 20.0,
-        bg_lbl_y,
-        theme.text_secondary,
-        bg_name,
+        .and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()));
+    let pick_w = ui.button_w("Scegli…");
+    let clear_w = ui.button_w("Rimuovi");
+    let name_w = cw - pick_w - clear_w - 20.0;
+    let (name, name_col) = match bg_name {
+        Some(n) => (ui.t.fit(FontWeight::Regular, BODY, n, name_w), ui.c.ink),
+        None => ("Tinta del tema".to_string(), ui.c.mute),
+    };
+    ui.text(FontWeight::Regular, BODY, cx, vcenter(y, CTRL_H, BODY), name_col, &name);
+    ui.button(x1 - clear_w - pick_w - 8.0, y, pick_w, "Scegli…", UiAction::PickBackground, false);
+    ui.button(x1 - clear_w, y, clear_w, "Rimuovi", UiAction::ClearBackground, false);
+    y += pitch;
+    ui.row_label(x0, y, "Velo sullo sfondo");
+    let dim = state.cfg.background_dim.min(80);
+    ui.slider(
+        cx + 2.0,
+        y,
+        cw - 2.0,
+        dim as f32 / 80.0,
+        &format!("{dim}%"),
+        SliderKind::BgDim,
+        UiAction::SetBgDim(dim),
     );
+    y += CTRL_H + section_gap;
 
-    let bg_row_y = bg_lbl_y + 22.0;
-    let pick_w = 150.0;
-    let clear_w = 88.0;
-    draw_action_pill(
-        pixmap,
-        text,
-        &theme,
-        rx + 20.0,
-        bg_row_y,
-        pick_w,
-        32.0,
-        "Scegli IMG / GIF",
-        false,
-        state.hover_pos,
-    );
-    hits.push(HitTarget {
-        x: rx + 20.0,
-        y: bg_row_y,
-        w: pick_w,
-        h: 32.0,
-        action: UiAction::PickBackground,
-        slider: None,
-    });
-
-    draw_action_pill(
-        pixmap,
-        text,
-        &theme,
-        rx + 28.0 + pick_w,
-        bg_row_y,
-        clear_w,
-        32.0,
-        "Ripristina",
-        false,
-        state.hover_pos,
-    );
-    hits.push(HitTarget {
-        x: rx + 28.0 + pick_w,
-        y: bg_row_y,
-        w: clear_w,
-        h: 32.0,
-        action: UiAction::ClearBackground,
-        slider: None,
-    });
-
-    // Background dim slider
-    let dim_x = rx + 28.0 + pick_w + clear_w + 16.0;
-    let dim_w = (rx + rw - 20.0 - dim_x).max(120.0);
-    let dim_lbl = format!("Velo {}%", state.cfg.background_dim);
-    text.draw_text(
-        pixmap,
-        FontWeight::Regular,
-        11.5,
-        dim_x,
-        bg_row_y + 1.0,
-        theme.text_muted,
-        &dim_lbl,
-    );
-    let dim_frac = (state.cfg.background_dim.clamp(0, 80) as f32) / 80.0;
-    draw_progress_bar(
-        pixmap,
-        dim_x,
-        bg_row_y + 20.0,
-        dim_w,
-        6.5,
-        dim_frac,
-        theme.track_bg,
-        theme.accent,
-        true,
-    );
-    hits.push(HitTarget {
-        x: dim_x - 8.0,
-        y: bg_row_y + 10.0,
-        w: dim_w + 16.0,
-        h: 24.0,
-        action: UiAction::SetBgDim(state.cfg.background_dim),
-        slider: Some(SliderKind::BgDim),
-    });
-
-    // -----------------------------------------------------------------------
-    // Card 2: Meteo, Display & Hardware
-    // -----------------------------------------------------------------------
-    let c2_y = c1_y + c1_h + card_gap;
-    draw_glass_card(pixmap, rx, c2_y, rw, c2_h, 24.0, &theme, false);
-
-    // Row 1: Weather city input + Apply + live summary
-    text.draw_text(
-        pixmap,
-        FontWeight::Medium,
-        11.5,
-        rx + 20.0,
-        c2_y + 16.0,
-        theme.text_muted,
-        "LOCALITÀ METEO",
-    );
-    let w_info = match state.weather.temp_c {
+    // --- Meteo
+    let wx = state.weather;
+    let info = match wx.temp_c {
         Some(t) => format!(
-            "{} · {:.0}° {} (↓{:.0}° ↑{:.0}°)",
-            state.weather.city,
+            "{:.0}° · {} · {:.0}° / {:.0}°",
             t,
-            state.weather.condition,
-            state.weather.min_c.unwrap_or(t),
-            state.weather.max_c.unwrap_or(t)
+            wx.condition,
+            wx.min_c.unwrap_or(t),
+            wx.max_c.unwrap_or(t)
         ),
-        None => format!("{} · {}", state.weather.city, state.weather.condition),
+        None => wx.condition.clone(),
     };
-    text.draw_text_right(
-        pixmap,
-        FontWeight::Regular,
-        11.5,
-        rx + rw - 20.0,
-        c2_y + 16.0,
-        theme.text_secondary,
-        &w_info,
-    );
+    y = ui.section(x0, x1, y, "METEO", Some(&info));
+    ui.row_label(x0, y, "Località");
+    let apply_w = ui.button_w("Applica");
+    let field_w = cw - apply_w - 8.0;
+    draw_field(&mut ui, cx, y, field_w, state.city_draft, state.city_focused);
+    ui.button(x1 - apply_w, y, apply_w, "Applica", UiAction::ApplyWeatherCity, false);
+    y += CTRL_H + section_gap;
 
-    let city_y = c2_y + 38.0;
-    let apply_w = 88.0;
-    let city_w = rw - 48.0 - apply_w;
-    let city_border = if state.city_focused {
-        theme.accent
-    } else {
-        theme.pill_border
-    };
-    draw_pill(
-        pixmap,
-        rx + 20.0,
-        city_y,
-        city_w,
-        32.0,
-        theme.pill_fill,
-        city_border,
+    // --- Collegamento
+    y = ui.section(x0, x1, y, "COLLEGAMENTO", None);
+    ui.row_label(x0, y, "Controller USB");
+    ui.segmented(
+        cx,
+        y,
+        cw,
+        &[
+            (BackendKind::Auto, "Auto"),
+            (BackendKind::HlvmaxSerial, "HLVMAX"),
+            (BackendKind::Ms9132, "MS9132"),
+            (BackendKind::PreviewOnly, "Solo anteprima"),
+        ],
+        state.cfg.backend,
+        UiAction::SetBackend,
     );
-    let shown_city = if state.city_focused {
-        format!("{}|", state.city_draft)
-    } else if state.city_draft.is_empty() {
-        "Scrivi città (es. Milano)...".to_string()
-    } else {
-        state.city_draft.to_string()
-    };
-    text.draw_text_clipped(
-        pixmap,
-        FontWeight::Regular,
-        12.5,
-        rx + 34.0,
-        city_y + 8.0,
-        if state.city_draft.is_empty() && !state.city_focused {
-            theme.text_muted
-        } else {
-            theme.text_primary
-        },
-        &shown_city,
-        rx + 34.0,
-        rx + 20.0 + city_w - 12.0,
+    y += pitch;
+    ui.row_label(x0, y, "Animazioni");
+    ui.segmented(
+        cx,
+        y,
+        cw,
+        &[(15u32, "15 fps"), (30, "30 fps"), (60, "60 fps")],
+        state.cfg.fps,
+        UiAction::SetFps,
     );
-    hits.push(HitTarget {
-        x: rx + 20.0,
-        y: city_y,
-        w: city_w,
-        h: 32.0,
-        action: UiAction::FocusCityInput,
-        slider: None,
-    });
-
-    draw_choice_pill(
-        pixmap,
-        text,
-        &theme,
-        rx + 28.0 + city_w,
-        city_y,
-        apply_w,
-        32.0,
-        "Applica",
-        state.city_focused,
-        state.hover_pos,
+    y += pitch;
+    ui.row_label(x0, y, "Qualità JPEG");
+    let q = state.cfg.jpeg_quality.clamp(50, 95);
+    ui.slider(
+        cx + 2.0,
+        y,
+        cw - 2.0,
+        (q - 50) as f32 / 45.0,
+        &format!("{q}%"),
+        SliderKind::JpegQuality,
+        UiAction::SetJpegQuality(q),
     );
-    hits.push(HitTarget {
-        x: rx + 28.0 + city_w,
-        y: city_y,
-        w: apply_w,
-        h: 32.0,
-        action: UiAction::ApplyWeatherCity,
-        slider: None,
-    });
+    y += CTRL_H + section_gap;
 
-    // Row 2: Controller USB
-    let usb_lbl_y = c2_y + (c2_h * 0.31).max(80.0);
-    text.draw_text(
-        pixmap,
-        FontWeight::Medium,
-        11.5,
-        rx + 20.0,
-        usb_lbl_y,
-        theme.text_muted,
-        "CONTROLLER USB",
-    );
-    let backends = [
-        (BackendKind::Auto, "Auto"),
-        (BackendKind::HlvmaxSerial, "HLVMAX 33C3"),
-        (BackendKind::Ms9132, "MS9132"),
-        (BackendKind::PreviewOnly, "Solo Preview"),
-    ];
-    let bw = (rw - 40.0 - 24.0) / 4.0;
-    let bk_y = usb_lbl_y + 21.0;
-    for (i, (bk, label)) in backends.iter().enumerate() {
-        let bx = rx + 20.0 + i as f32 * (bw + 8.0);
-        draw_choice_pill(
-            pixmap,
-            text,
-            &theme,
-            bx,
-            bk_y,
-            bw,
-            30.0,
-            label,
-            state.cfg.backend == *bk,
-            state.hover_pos,
-        );
-        hits.push(HitTarget {
-            x: bx,
-            y: bk_y,
-            w: bw,
-            h: 30.0,
-            action: UiAction::SetBackend(*bk),
-            slider: None,
-        });
-    }
-
-    // Row 3: FPS & Orientation
-    let r3_lbl_y = c2_y + (c2_h * 0.56).max(142.0);
-    let r3_btn_y = r3_lbl_y + 21.0;
-    let left_group_w = (rw - 40.0) * 0.40;
-    let right_group_x = rx + 20.0 + left_group_w + 18.0;
-    let right_group_w = (rx + rw - 20.0) - right_group_x;
-
-    text.draw_text(
-        pixmap,
-        FontWeight::Medium,
-        11.5,
-        rx + 20.0,
-        r3_lbl_y,
-        theme.text_muted,
-        "ANIMAZIONI (FPS)",
-    );
-    let fps_opts = [15u32, 30, 60];
-    let fw = (left_group_w - 12.0) / 3.0;
-    for (i, &fps_val) in fps_opts.iter().enumerate() {
-        let bx = rx + 20.0 + i as f32 * (fw + 6.0);
-        let lbl = format!("{fps_val}");
-        draw_choice_pill(
-            pixmap,
-            text,
-            &theme,
-            bx,
-            r3_btn_y,
-            fw,
-            30.0,
-            &lbl,
-            state.cfg.fps == fps_val,
-            state.hover_pos,
-        );
-        hits.push(HitTarget {
-            x: bx,
-            y: r3_btn_y,
-            w: fw,
-            h: 30.0,
-            action: UiAction::SetFps(fps_val),
-            slider: None,
-        });
-    }
-
-    text.draw_text(
-        pixmap,
-        FontWeight::Medium,
-        11.5,
-        right_group_x,
-        r3_lbl_y,
-        theme.text_muted,
-        "ORIENTAMENTO",
-    );
-    let orients = [
-        Orientation::Deg0,
-        Orientation::Deg90,
-        Orientation::Deg180,
-        Orientation::Deg270,
-    ];
-    let ow = (right_group_w - 18.0) / 4.0;
-    for (i, &ori) in orients.iter().enumerate() {
-        let bx = right_group_x + i as f32 * (ow + 6.0);
-        draw_choice_pill(
-            pixmap,
-            text,
-            &theme,
-            bx,
-            r3_btn_y,
-            ow,
-            30.0,
-            ori.label(),
-            state.cfg.orientation == ori,
-            state.hover_pos,
-        );
-        hits.push(HitTarget {
-            x: bx,
-            y: r3_btn_y,
-            w: ow,
-            h: 30.0,
-            action: UiAction::SetOrientation(ori),
-            slider: None,
-        });
-    }
-
-    // Row 4: JPEG Quality Slider + USB/PNG action buttons
-    let q_y = c2_y + (c2_h * 0.74).max(192.0);
-    let q_lbl = format!("QUALITÀ JPEG ({}%)", state.cfg.jpeg_quality);
-    text.draw_text(
-        pixmap,
-        FontWeight::Medium,
-        11.5,
-        rx + 20.0,
-        q_y,
-        theme.text_muted,
-        &q_lbl,
-    );
-    let sx = rx + 178.0;
-    let sw = rw - 198.0;
-    let q_frac = (state.cfg.jpeg_quality.clamp(50, 95) - 50) as f32 / 45.0;
-    draw_progress_bar(
-        pixmap,
-        sx,
-        q_y + 4.0,
-        sw,
-        7.0,
-        q_frac,
-        theme.track_bg,
-        theme.accent,
-        true,
-    );
-    hits.push(HitTarget {
-        x: sx - 8.0,
-        y: q_y - 8.0,
-        w: sw + 16.0,
-        h: 26.0,
-        action: UiAction::SetJpegQuality(state.cfg.jpeg_quality),
-        slider: Some(SliderKind::JpegQuality),
-    });
-
-    let action_w = (rw - 48.0) * 0.5;
-    let ay = c2_y + c2_h - 42.0;
-    draw_action_pill(
-        pixmap,
-        text,
-        &theme,
-        rx + 20.0,
-        ay,
-        action_w,
-        30.0,
-        "Riconnetti USB",
-        false,
-        state.hover_pos,
-    );
-    hits.push(HitTarget {
-        x: rx + 20.0,
-        y: ay,
-        w: action_w,
-        h: 30.0,
-        action: UiAction::ReconnectUsb,
-        slider: None,
-    });
-
-    draw_action_pill(
-        pixmap,
-        text,
-        &theme,
-        rx + 28.0 + action_w,
-        ay,
-        action_w,
-        30.0,
-        "Salva Snapshot PNG",
-        false,
-        state.hover_pos,
-    );
-    hits.push(HitTarget {
-        x: rx + 28.0 + action_w,
-        y: ay,
-        w: action_w,
-        h: 30.0,
-        action: UiAction::SavePng,
-        slider: None,
-    });
-
-    // -----------------------------------------------------------------------
-    // Card 3: Sistema & Sensori (3 toggles: Mostra Ventole, Avvio Windows, Tray)
-    // -----------------------------------------------------------------------
-    let c3_y = c2_y + c2_h + card_gap;
-    draw_glass_card(pixmap, rx, c3_y, rw, c3_h, 24.0, &theme, false);
-
-    // Temperatura e consumo CPU: arrivano da MSI Afterburner o da HWiNFO, se aperti
+    // --- Sistema
+    y = ui.section(x0, x1, y, "SISTEMA", None);
+    ui.row_label(x0, y, "Sensori");
     let (cpu_txt, cpu_dot) = match state.tele.cpu_source {
-        CpuSensorSource::Afterburner => ("CPU: MSI Afterburner", theme.success),
-        CpuSensorSource::HwInfo => ("CPU: HWiNFO", theme.success),
-        CpuSensorSource::None => ("CPU: apri MSI Afterburner", theme.warning),
+        CpuSensorSource::Afterburner => ("CPU · MSI Afterburner", ui.c.ok),
+        CpuSensorSource::HwInfo => ("CPU · HWiNFO", ui.c.ok),
+        CpuSensorSource::None => ("CPU · apri MSI Afterburner", ui.c.hot),
     };
-    let (nv_txt, nv_dot) = if state.tele.nvml_active {
-        ("GPU: NVML", theme.success)
+    let (gpu_txt, gpu_dot) = if state.tele.nvml_active {
+        ("GPU · NVML", ui.c.ok)
     } else {
-        ("GPU: NVML assente", theme.text_muted)
+        ("GPU · non rilevata", ui.c.mute)
     };
-    let ram_txt = format!("RAM app: {:.1} MB", state.tele.app_ram_mb);
+    let ink = ui.c.ink;
+    let mut sx = cx;
+    sx += ui.status(sx, y, CTRL_H, cpu_dot, cpu_txt, ink) + 24.0;
+    sx += ui.status(sx, y, CTRL_H, gpu_dot, gpu_txt, ink) + 24.0;
+    let ram = format!("RAM dell'app {:.0} MB", state.tele.app_ram_mb);
+    if sx + ui.width(FontWeight::Regular, SMALL, &ram) <= x1 {
+        let mute = ui.c.mute;
+        ui.text(FontWeight::Regular, SMALL, sx, vcenter(y, CTRL_H, SMALL), mute, &ram);
+    }
+    y += pitch;
+    ui.row_label(x0, y, "Avvio");
+    let tw = ui.toggle(cx, y, "Con Windows", state.autostart_on, UiAction::ToggleAutostart);
+    ui.toggle(
+        cx + tw + 32.0,
+        y,
+        "Ridotto nella tray",
+        state.cfg.start_minimized,
+        UiAction::ToggleStartMinimized,
+    );
 
-    let badge_w = (rw - 56.0) / 3.0;
-    let badges = [
-        (cpu_txt, cpu_dot),
-        (nv_txt, nv_dot),
-        (ram_txt.as_str(), theme.success),
-    ];
-    for (i, (lbl, dot)) in badges.iter().enumerate() {
-        let bx = rx + 20.0 + i as f32 * (badge_w + 8.0);
-        let by = c3_y + 14.0;
-        draw_pill(
-            pixmap,
-            bx,
-            by,
-            badge_w,
-            26.0,
-            theme.pill_fill,
-            theme.pill_border,
-        );
-        draw_circle(pixmap, bx + 12.0, by + 13.0, 3.3, *dot);
-        text.draw_text_clipped(
-            pixmap,
-            FontWeight::Regular,
-            11.5,
-            bx + 21.0,
-            by + 6.0,
-            theme.text_secondary,
-            lbl,
-            bx + 21.0,
-            bx + badge_w - 8.0,
-        );
+    // --- Azioni in fondo
+    ui.hline(x0, x1, footer_y - 20.0);
+    let mut bx = x0;
+    for (label, action) in [
+        ("Riconnetti USB", UiAction::ReconnectUsb),
+        ("Salva PNG", UiAction::SavePng),
+        ("Apri config.toml", UiAction::OpenConfigFile),
+    ] {
+        let bw = ui.button_w(label);
+        ui.button(bx, footer_y, bw, label, action, false);
+        bx += bw + 8.0;
+    }
+    let quit_w = ui.button_w("Esci");
+    ui.button(x1 - quit_w, footer_y, quit_w, "Esci", UiAction::QuitApp, true);
+
+    WindowRenderOut {
+        hits: ui.hits,
+        preview_rect,
+    }
+}
+
+fn draw_preview(
+    ui: &mut Ui<'_, '_>,
+    state: &DesktopUiState<'_>,
+    left_w: f32,
+    pv_w: f32,
+    pv_h: f32,
+) -> PreviewRect {
+    let pv_x = ((left_w - pv_w) * 0.5).round();
+    let pv_y = TITLEBAR_H + 28.0;
+    let radius = 4.0;
+    draw_rounded_rgba_image(
+        ui.pm,
+        pv_x,
+        pv_y,
+        pv_w,
+        pv_h,
+        radius,
+        state.preview_w,
+        state.preview_h,
+        state.preview_rgba,
+    );
+    stroke_round_rect(ui.pm, pv_x - 1.0, pv_y - 1.0, pv_w + 2.0, pv_h + 2.0, radius + 1.0, ui.c.line);
+
+    let mut caption = format!(
+        "{} × {} · anteprima al {:.0}%",
+        state.cfg.width,
+        state.cfg.height,
+        pv_h / state.cfg.height.max(1) as f32 * 100.0
+    );
+    if state.cfg.orientation != Orientation::Deg0 {
+        caption.push_str(&format!(" · ruotato {}", state.cfg.orientation.label()));
+    }
+    let mute = ui.c.mute;
+    ui.text_centered(FontWeight::Regular, 12.0, left_w * 0.5, pv_y + pv_h + 14.0, mute, &caption);
+
+    PreviewRect {
+        x: pv_x,
+        y: pv_y,
+        w: pv_w,
+        h: pv_h,
+        radius,
+    }
+}
+
+fn draw_titlebar(ui: &mut Ui<'_, '_>, state: &DesktopUiState<'_>, w: f32) {
+    let mid = TITLEBAR_H * 0.5;
+    let (track, ink, mute) = (ui.c.track, ui.c.ink, ui.c.mute);
+    draw_app_mark(ui.pm, 28.0, mid + 1.0, 7.5, 2.4, track, ink);
+    ui.text(FontWeight::Medium, 14.0, 46.0, vcenter(0.0, TITLEBAR_H, 14.0), ink, "MarsDisplay");
+    let mut x = 46.0 + ui.width(FontWeight::Medium, 14.0, "MarsDisplay") + 22.0;
+
+    let (status, dot) = if state.paused {
+        ("In pausa".to_string(), ui.c.hot)
+    } else if state.disp.connected && state.disp.tx_fps > 0.5 {
+        (format!("{} · {:.0} FPS", state.disp.label, state.disp.tx_fps), ui.c.ok)
+    } else if state.disp.connected {
+        (state.disp.label.clone(), ui.c.ok)
+    } else {
+        (state.disp.label.clone(), mute)
+    };
+    x += ui.status(x, 0.0, TITLEBAR_H, dot, &status, mute) + 22.0;
+
+    if let Some(msg) = state.notice {
+        let max_w = (w - 3.0 * 46.0 - 16.0 - x).max(0.0);
+        let msg = ui.t.fit(FontWeight::Regular, SMALL, msg, max_w);
+        ui.text(FontWeight::Regular, SMALL, x, vcenter(0.0, TITLEBAR_H, SMALL), ink, &msg);
     }
 
-    // Interruttori: avvio con Windows, avvio ridotto nella tray
-    let toggle_y = c3_y + (c3_h * 0.38).max(52.0);
-    let tog_w = (rw - 52.0) / 2.0;
-    let auto_on = state.autostart_on;
-
-    let toggles = [
-        ("Avvio Windows", auto_on, UiAction::ToggleAutostart),
-        (
-            "Avvia in Tray",
-            state.cfg.start_minimized,
-            UiAction::ToggleStartMinimized,
-        ),
+    // Pulsanti della finestra alla maniera di Windows: riduci, ingrandisci, chiudi nella tray
+    let bw = 46.0;
+    let buttons = [
+        (w - bw * 3.0, UiAction::MinimizeWindow),
+        (w - bw * 2.0, UiAction::ToggleMaximize),
+        (w - bw, UiAction::MinimizeToTray),
     ];
-    for (i, (label, on, action)) in toggles.iter().enumerate() {
-        let tx = rx + 20.0 + i as f32 * (tog_w + 12.0);
-        draw_toggle_row(pixmap, text, &theme, tx, toggle_y, tog_w, label, *on);
-        hits.push(HitTarget {
-            x: tx,
-            y: toggle_y - 2.0,
-            w: tog_w,
-            h: 28.0,
-            action: *action,
-            slider: None,
-        });
-    }
-
-    // Footer buttons
-    let fy = c3_y + c3_h - 44.0;
-    draw_action_pill(
-        pixmap,
-        text,
-        &theme,
-        rx + 20.0,
-        fy,
-        action_w,
-        32.0,
-        "Apri config.toml",
-        false,
-        state.hover_pos,
-    );
-    hits.push(HitTarget {
-        x: rx + 20.0,
-        y: fy,
-        w: action_w,
-        h: 32.0,
-        action: UiAction::OpenConfigFile,
-        slider: None,
-    });
-
-    draw_action_pill(
-        pixmap,
-        text,
-        &theme,
-        rx + 28.0 + action_w,
-        fy,
-        action_w,
-        32.0,
-        "Esci da MarsDisplay",
-        true,
-        state.hover_pos,
-    );
-    hits.push(HitTarget {
-        x: rx + 28.0 + action_w,
-        y: fy,
-        w: action_w,
-        h: 32.0,
-        action: UiAction::QuitApp,
-        slider: None,
-    });
-
-    WindowRenderOut { hits, preview_rect }
-}
-
-fn is_hovered(hover: Option<(f32, f32)>, x: f32, y: f32, w: f32, h: f32) -> bool {
-    hover
-        .map(|(hx, hy)| hx >= x && hx <= x + w && hy >= y && hy <= y + h)
-        .unwrap_or(false)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_choice_pill(
-    pixmap: &mut tiny_skia::PixmapMut<'_>,
-    text: &mut TextRenderer,
-    theme: &GlassTheme,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    label: &str,
-    selected: bool,
-    hover: Option<(f32, f32)>,
-) {
-    let hov = is_hovered(hover, x, y, w, h);
-    let (fill, border, txt_col) = if selected {
-        (
-            theme
-                .accent
-                .with_alpha(if theme.is_light { 42 } else { 72 }),
-            theme.accent.with_alpha(200),
-            theme.text_primary,
-        )
-    } else if hov {
-        (theme.card_elevated_top, theme.rim_top, theme.text_primary)
-    } else {
-        (theme.pill_fill, theme.pill_border, theme.text_secondary)
-    };
-    draw_pill(pixmap, x, y, w, h, fill, border);
-    text.draw_text_centered(
-        pixmap,
-        if selected {
-            FontWeight::Medium
-        } else {
-            FontWeight::Regular
-        },
-        12.0,
-        x + w * 0.5,
-        y + (h - 15.0) * 0.5,
-        txt_col,
-        label,
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_theme_pill(
-    pixmap: &mut tiny_skia::PixmapMut<'_>,
-    text: &mut TextRenderer,
-    theme: &GlassTheme,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    label: &str,
-    swatch: Rgba,
-    selected: bool,
-    hover: Option<(f32, f32)>,
-) {
-    let hov = is_hovered(hover, x, y, w, h);
-    let (fill, border, txt_col) = if selected {
-        (
-            theme
-                .accent
-                .with_alpha(if theme.is_light { 42 } else { 72 }),
-            theme.accent.with_alpha(200),
-            theme.text_primary,
-        )
-    } else if hov {
-        (theme.card_elevated_top, theme.rim_top, theme.text_primary)
-    } else {
-        (theme.pill_fill, theme.pill_border, theme.text_secondary)
-    };
-    draw_pill(pixmap, x, y, w, h, fill, border);
-    draw_circle(
-        pixmap,
-        x + 16.0,
-        y + h * 0.5,
-        7.0,
-        theme
-            .rim_top
-            .with_alpha(if theme.is_light { 210 } else { 170 }),
-    );
-    draw_circle(pixmap, x + 16.0, y + h * 0.5, 5.8, swatch);
-    text.draw_text_clipped(
-        pixmap,
-        if selected {
-            FontWeight::Medium
-        } else {
-            FontWeight::Regular
-        },
-        12.0,
-        x + 28.0,
-        y + (h - 15.0) * 0.5,
-        txt_col,
-        label,
-        x + 28.0,
-        x + w - 6.0,
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_action_pill(
-    pixmap: &mut tiny_skia::PixmapMut<'_>,
-    text: &mut TextRenderer,
-    theme: &GlassTheme,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    label: &str,
-    subtle_danger: bool,
-    hover: Option<(f32, f32)>,
-) {
-    let hov = is_hovered(hover, x, y, w, h);
-    let fill = if hov {
-        if subtle_danger {
-            Rgba::new(239, 68, 68, 64)
-        } else {
-            theme.card_elevated_top
+    for (bx, action) in buttons {
+        let hov = ui.hovered(bx, 0.0, bw, TITLEBAR_H);
+        let close = action == UiAction::MinimizeToTray;
+        let glyph = match (hov, close) {
+            (true, true) => {
+                fill_rect(ui.pm, bx, 0.0, bw, TITLEBAR_H, Rgba::rgb(0xC4, 0x2B, 0x1C));
+                Rgba::rgb(0xFF, 0xFF, 0xFF)
+            }
+            (true, false) => {
+                fill_rect(ui.pm, bx, 0.0, bw, TITLEBAR_H, ui.c.soft);
+                ink
+            }
+            _ => mute,
+        };
+        let (gx, gy) = (bx + bw * 0.5, mid);
+        match action {
+            UiAction::MinimizeWindow => {
+                fill_rect(ui.pm, gx - 5.0, gy.floor(), 10.0, 1.0, glyph);
+            }
+            UiAction::ToggleMaximize if state.is_maximized => {
+                stroke_round_rect(ui.pm, gx - 5.0, gy - 3.0, 8.0, 8.0, 1.0, glyph);
+                fill_rect(ui.pm, gx - 3.0, gy - 5.0, 8.0, 1.0, glyph);
+                fill_rect(ui.pm, gx + 4.0, gy - 5.0, 1.0, 8.0, glyph);
+            }
+            UiAction::ToggleMaximize => {
+                stroke_round_rect(ui.pm, gx - 5.0, gy - 5.0, 10.0, 10.0, 1.0, glyph);
+            }
+            _ => {
+                stroke_line(ui.pm, gx - 5.0, gy - 5.0, gx + 5.0, gy + 5.0, 1.1, glyph);
+                stroke_line(ui.pm, gx + 5.0, gy - 5.0, gx - 5.0, gy + 5.0, 1.1, glyph);
+            }
         }
-    } else {
-        theme.pill_fill
-    };
-    let border = if hov && subtle_danger {
-        Rgba::new(248, 113, 113, 180)
-    } else {
-        theme.pill_border
-    };
-    draw_pill(pixmap, x, y, w, h, fill, border);
-    text.draw_text_centered(
-        pixmap,
-        FontWeight::Regular,
-        12.0,
-        x + w * 0.5,
-        y + (h - 15.0) * 0.5,
-        theme.text_primary,
-        label,
-    );
+        ui.hit(bx, 0.0, bw, TITLEBAR_H, action);
+    }
+
+    ui.hline(0.0, w, TITLEBAR_H - 1.0);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_toggle_row(
-    pixmap: &mut tiny_skia::PixmapMut<'_>,
-    text: &mut TextRenderer,
-    theme: &GlassTheme,
-    x: f32,
-    y: f32,
-    w: f32,
-    label: &str,
-    on: bool,
-) {
-    text.draw_text_clipped(
-        pixmap,
-        FontWeight::Regular,
-        12.0,
-        x,
-        y + 4.0,
-        theme.text_secondary,
-        label,
-        x,
-        x + w - 42.0,
-    );
-    let sw = 38.0;
-    let sh = 22.0;
-    let sx = x + w - sw;
-    let track_col = if on { theme.accent } else { theme.track_bg };
-    draw_pill(pixmap, sx, y, sw, sh, track_col, theme.pill_border);
-    let knob_x = if on { sx + sw - 11.0 } else { sx + 11.0 };
-    draw_circle(pixmap, knob_x, y + sh * 0.5, 8.2, Rgba::rgb(255, 255, 255));
+/// Campo di testo della località, con cursore quando è attivo.
+fn draw_field(ui: &mut Ui<'_, '_>, x: f32, y: f32, w: f32, draft: &str, focused: bool) {
+    let hov = ui.hovered(x, y, w, CTRL_H);
+    round_rect(ui.pm, x, y, w, CTRL_H, RADIUS, ui.c.field);
+    let border = if focused {
+        ui.c.ink
+    } else if hov {
+        ui.c.mute
+    } else {
+        ui.c.line
+    };
+    stroke_round_rect(ui.pm, x, y, w, CTRL_H, RADIUS, border);
+    let tx = x + 12.0;
+    let ty = vcenter(y, CTRL_H, BODY);
+    let max_w = w - 28.0;
+    if draft.is_empty() && !focused {
+        let mute = ui.c.mute;
+        ui.text(FontWeight::Regular, BODY, tx, ty, mute, "Città, per esempio Milano");
+    } else {
+        // Se il testo è più lungo del campo si vede la parte finale, dove si sta scrivendo
+        let mut shown: &str = draft;
+        while ui.width(FontWeight::Regular, BODY, shown) > max_w {
+            let mut it = shown.chars();
+            it.next();
+            shown = it.as_str();
+        }
+        let ink = ui.c.ink;
+        ui.text(FontWeight::Regular, BODY, tx, ty, ink, shown);
+        if focused {
+            let cx = (tx + ui.width(FontWeight::Regular, BODY, shown) + 1.0).round();
+            fill_rect(ui.pm, cx, y + 8.0, 1.0, CTRL_H - 16.0, ink);
+        }
+    }
+    ui.hit(x, y, w, CTRL_H, UiAction::FocusCityInput);
 }

@@ -1,4 +1,4 @@
-//! Icone vettoriali a tratto (1,5 px, estremità arrotondate) e pulsanti della finestra.
+//! Icone vettoriali a tratto (1,5 px, estremità arrotondate).
 
 use crate::render::draw::{draw_circle, rounded_rect_path};
 use crate::render::theme::Rgba;
@@ -140,86 +140,17 @@ fn draw_cloud_shape(pixmap: &mut PixmapMut<'_>, x: f32, y: f32, s: f32, color: R
     );
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TrafficLightKind {
-    Close,
-    Minimize,
-    Maximize { is_maximized: bool },
-}
-
-pub fn draw_traffic_light(
+/// Marchio di MarsDisplay: un piccolo gauge (scala grigia, arco pieno al 60%), come sul pannello.
+pub fn draw_app_mark(
     pixmap: &mut PixmapMut<'_>,
     cx: f32,
     cy: f32,
-    radius: f32,
-    kind: TrafficLightKind,
-    show_glyph: bool,
+    r: f32,
+    width: f32,
+    track: Rgba,
+    ink: Rgba,
 ) {
-    let (fill, border, glyph_col) = match kind {
-        TrafficLightKind::Close => (
-            Rgba::rgb(255, 95, 87),
-            Rgba::rgb(224, 68, 62),
-            Rgba::rgb(77, 0, 0),
-        ),
-        TrafficLightKind::Minimize => (
-            Rgba::rgb(254, 188, 46),
-            Rgba::rgb(216, 158, 36),
-            Rgba::rgb(138, 82, 0),
-        ),
-        TrafficLightKind::Maximize { .. } => (
-            Rgba::rgb(40, 200, 64),
-            Rgba::rgb(26, 171, 41),
-            Rgba::rgb(0, 96, 0),
-        ),
-    };
-
-    draw_circle(pixmap, cx, cy, radius, fill);
-    if let Some(circle) = PathBuilder::from_circle(cx, cy, radius) {
-        stroke_path(pixmap, &circle, border, 0.9);
-    }
-
-    if !show_glyph {
-        return;
-    }
-
-    let mut pb = PathBuilder::new();
-    match kind {
-        TrafficLightKind::Close => {
-            let d = radius * 0.42;
-            pb.move_to(cx - d, cy - d);
-            pb.line_to(cx + d, cy + d);
-            pb.move_to(cx + d, cy - d);
-            pb.line_to(cx - d, cy + d);
-        }
-        TrafficLightKind::Minimize => {
-            let d = radius * 0.5;
-            pb.move_to(cx - d, cy);
-            pb.line_to(cx + d, cy);
-        }
-        TrafficLightKind::Maximize { is_maximized } => {
-            let d = radius * 0.42;
-            if is_maximized {
-                // Two inward-pointing corner chevrons near center
-                pb.move_to(cx - d * 1.05, cy - d * 0.15);
-                pb.line_to(cx - d * 0.15, cy - d * 0.15);
-                pb.line_to(cx - d * 0.15, cy - d * 1.05);
-
-                pb.move_to(cx + d * 1.05, cy + d * 0.15);
-                pb.line_to(cx + d * 0.15, cy + d * 0.15);
-                pb.line_to(cx + d * 0.15, cy + d * 1.05);
-            } else {
-                // Opposite corner chevrons for macOS green expand
-                pb.move_to(cx - d, cy + d * 0.1);
-                pb.line_to(cx - d, cy - d);
-                pb.line_to(cx + d * 0.1, cy - d);
-
-                pb.move_to(cx + d, cy - d * 0.1);
-                pb.line_to(cx + d, cy + d);
-                pb.line_to(cx - d * 0.1, cy + d);
-            }
-        }
-    }
-    if let Some(p) = pb.finish() {
-        stroke_path(pixmap, &p, glyph_col, 1.35);
-    }
+    use crate::render::draw::stroke_arc;
+    stroke_arc(pixmap, cx, cy, r, 150.0, 240.0, width, track);
+    stroke_arc(pixmap, cx, cy, r, 150.0, 144.0, width, ink);
 }

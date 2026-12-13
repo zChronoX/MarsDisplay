@@ -25,6 +25,8 @@ Diagnostica: `mars-display.exe --sensors` mostra cosa arriva da ogni sorgente.
 
 Layout "Telemetria · Fasce", tema scuro (predefinito) o chiaro: ora e meteo con icona; CPU con gauge della temperatura (zona arancione oltre 80 °C) e carico sull'anello interno; scheda madre con chipset, bus GPU e processi; GPU con clock e VRAM; memoria con tipo e velocità reale; disco C:; rete; brano in riproduzione.
 
+La finestra delle impostazioni usa gli stessi colori del pannello e segue il tema scelto: anteprima a sinistra, a destra le fasce Pannello, Meteo, Collegamento e Sistema.
+
 ## Consumi
 
 Il pannello viene ridisegnato solo quando cambia qualcosa (dati una volta al secondo, musica, meteo, impostazioni), in meno di un millisecondo. Le parti fisse sono disegnate una volta e copiate; si torna a 15–60 FPS solo con una GIF di sfondo o un titolo lungo che scorre. Senza pannello collegato e con la finestra chiusa non si disegna nulla.

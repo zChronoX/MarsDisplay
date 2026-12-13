@@ -11,13 +11,15 @@
 //! - `draw_content`: tutti i valori, ridisegnati a ogni aggiornamento.
 
 use crate::media::MediaSnapshot;
-use crate::render::draw::draw_rounded_rgba_image;
+use crate::render::draw::{
+    draw_rounded_rgba_image, fill_rect, round_rect, stroke_arc, stroke_line,
+};
 use crate::render::icons::{draw_icon_music, draw_icon_weather};
 use crate::render::text::{FontWeight, TextRenderer};
 use crate::render::theme::{PanelPalette, Rgba};
 use crate::telemetry::weather::WeatherSnapshot;
 use crate::telemetry::TelemetrySnapshot;
-use tiny_skia::{FillRule, LineCap, Paint, PathBuilder, PixmapMut, Rect, Stroke, Transform};
+use tiny_skia::PixmapMut;
 
 // Coordinate prese dalla bozza N (misurate sul rendering del browser, pixel per pixel)
 const L: f32 = 20.0; // margine sinistro
@@ -55,19 +57,6 @@ fn gauge_center(top: f32) -> (f32, f32) {
 
 // ----------------------------------------------------------------------- primitive
 
-fn paint(c: Rgba) -> Paint<'static> {
-    let mut p = Paint::default();
-    p.set_color(c.to_skia());
-    p.anti_alias = true;
-    p
-}
-
-fn fill_rect(pm: &mut PixmapMut<'_>, x: f32, y: f32, w: f32, h: f32, c: Rgba) {
-    if let Some(r) = Rect::from_xywh(x, y, w, h) {
-        pm.fill_rect(r, &paint(c), Transform::identity(), None);
-    }
-}
-
 /// Linea orizzontale da 1 px allineata ai pixel (nitida).
 fn hline(pm: &mut PixmapMut<'_>, y: f32, c: Rgba) {
     fill_rect(pm, L, y.floor(), R - L, 1.0, c);
@@ -82,54 +71,6 @@ fn bar(pm: &mut PixmapMut<'_>, y: f32, h: f32, frac: f32, track: Rgba, fill: Rgb
     let w = (R - L) * frac.clamp(0.0, 1.0);
     if w >= h {
         round_bar(pm, L, y, w, h, fill);
-    }
-}
-
-fn stroke_arc(
-    pm: &mut PixmapMut<'_>,
-    cx: f32,
-    cy: f32,
-    r: f32,
-    start: f32,
-    sweep: f32,
-    width: f32,
-    c: Rgba,
-) {
-    if sweep <= 0.1 {
-        return;
-    }
-    let steps = (sweep / 2.0).ceil().max(2.0) as usize;
-    let mut pb = PathBuilder::new();
-    for i in 0..=steps {
-        let a = (start + sweep * i as f32 / steps as f32).to_radians();
-        let (x, y) = (cx + r * a.cos(), cy + r * a.sin());
-        if i == 0 {
-            pb.move_to(x, y);
-        } else {
-            pb.line_to(x, y);
-        }
-    }
-    if let Some(p) = pb.finish() {
-        let stroke = Stroke {
-            width,
-            line_cap: LineCap::Round,
-            ..Default::default()
-        };
-        pm.stroke_path(&p, &paint(c), &stroke, Transform::identity(), None);
-    }
-}
-
-fn stroke_line(pm: &mut PixmapMut<'_>, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, c: Rgba) {
-    let mut pb = PathBuilder::new();
-    pb.move_to(x0, y0);
-    pb.line_to(x1, y1);
-    if let Some(p) = pb.finish() {
-        let stroke = Stroke {
-            width,
-            line_cap: LineCap::Round,
-            ..Default::default()
-        };
-        pm.stroke_path(&p, &paint(c), &stroke, Transform::identity(), None);
     }
 }
 
@@ -805,18 +746,6 @@ fn draw_music(
         );
     }
     scrolling && m.is_playing
-}
-
-fn round_rect(pm: &mut PixmapMut<'_>, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba) {
-    if let Some(path) = crate::render::draw::rounded_rect_path(x, y, w, h, r) {
-        pm.fill_path(
-            &path,
-            &paint(c),
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
-    }
 }
 
 fn mm_ss(secs: f64) -> String {

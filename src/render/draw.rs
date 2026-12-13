@@ -1,10 +1,7 @@
-//! Primitive di disegno: rettangoli arrotondati, card, pillole, barre, anelli, grafici, immagini.
+//! Primitive di disegno comuni a pannello e finestra: rettangoli, linee, archi, immagini.
 
-use crate::render::theme::{GlassTheme, Rgba};
-use tiny_skia::{
-    FillRule, GradientStop, LineCap, LinearGradient, Paint, Path, PathBuilder, PixmapMut, Point,
-    RadialGradient, SpreadMode, Stroke, Transform,
-};
+use crate::render::theme::Rgba;
+use tiny_skia::{FillRule, LineCap, Paint, Path, PathBuilder, PixmapMut, Rect, Stroke, Transform};
 
 pub fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
     if w <= 0.0 || h <= 0.0 {
@@ -34,318 +31,95 @@ pub fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path>
     pb.finish()
 }
 
-pub fn draw_ambient_background(
-    pixmap: &mut PixmapMut<'_>,
-    theme: &GlassTheme,
-    cover_tint: Option<(u8, u8, u8)>,
-) {
-    let w = pixmap.width() as f32;
-    let h = pixmap.height() as f32;
-
-    if let Some(bg_path) = rounded_rect_path(0.0, 0.0, w, h, 0.0) {
-        if let Some(shader) = LinearGradient::new(
-            Point::from_xy(0.0, 0.0),
-            Point::from_xy(w * 0.25, h),
-            vec![
-                GradientStop::new(0.0, theme.bg_top.to_skia()),
-                GradientStop::new(1.0, theme.bg_bottom.to_skia()),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        ) {
-            let paint = Paint {
-                shader,
-                anti_alias: false,
-                ..Default::default()
-            };
-            pixmap.fill_path(
-                &bg_path,
-                &paint,
-                FillRule::Winding,
-                Transform::identity(),
-                None,
-            );
-        }
-    }
-
-    let (orb1, orb2) = if let Some((r, g, b)) = cover_tint {
-        let alpha1 = if theme.is_light { 78 } else { 85 };
-        let alpha2 = if theme.is_light { 58 } else { 55 };
-        (
-            Rgba::new(r, g, b, alpha1),
-            Rgba::new(
-                r.saturating_add(35),
-                g.saturating_add(25),
-                b.saturating_add(45),
-                alpha2,
-            ),
-        )
-    } else {
-        (theme.orb_primary, theme.orb_secondary)
-    };
-
-    draw_glow_orb(pixmap, w * 0.16, h * 0.14, w.max(h) * 0.56, orb1);
-    draw_glow_orb(pixmap, w * 0.88, h * 0.54, w.max(h) * 0.50, orb2);
-    draw_glow_orb(
-        pixmap,
-        w * 0.22,
-        h * 0.90,
-        w.max(h) * 0.44,
-        theme.orb_tertiary,
-    );
+pub fn paint(c: Rgba) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.set_color(c.to_skia());
+    p.anti_alias = true;
+    p
 }
 
-pub fn draw_glow_orb(pixmap: &mut PixmapMut<'_>, cx: f32, cy: f32, radius: f32, color: Rgba) {
-    if color.a == 0 || radius <= 1.0 {
-        return;
+pub fn fill_rect(pm: &mut PixmapMut<'_>, x: f32, y: f32, w: f32, h: f32, c: Rgba) {
+    if let Some(r) = Rect::from_xywh(x, y, w, h) {
+        pm.fill_rect(r, &paint(c), Transform::identity(), None);
     }
-    let Some(path) = PathBuilder::from_circle(cx, cy, radius) else {
-        return;
-    };
-    let mid = color.with_alpha((color.a as f32 * 0.38) as u8);
-    let edge = color.with_alpha(0);
-    if let Some(shader) = RadialGradient::new(
-        Point::from_xy(cx, cy),
-        Point::from_xy(cx, cy),
-        radius,
-        vec![
-            GradientStop::new(0.0, color.to_skia()),
-            GradientStop::new(0.45, mid.to_skia()),
-            GradientStop::new(1.0, edge.to_skia()),
-        ],
-        SpreadMode::Pad,
-        Transform::identity(),
-    ) {
-        let paint = Paint {
-            shader,
-            anti_alias: true,
+}
+
+pub fn round_rect(pm: &mut PixmapMut<'_>, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba) {
+    if let Some(path) = rounded_rect_path(x, y, w, h, r) {
+        pm.fill_path(&path, &paint(c), FillRule::Winding, Transform::identity(), None);
+    }
+}
+
+/// Bordo da 1 px di un rettangolo arrotondato, allineato ai pixel.
+pub fn stroke_round_rect(pm: &mut PixmapMut<'_>, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba) {
+    let (x, y) = (x.round() + 0.5, y.round() + 0.5);
+    let (w, h) = (w.round() - 1.0, h.round() - 1.0);
+    if let Some(path) = rounded_rect_path(x, y, w, h, r) {
+        let stroke = Stroke {
+            width: 1.0,
             ..Default::default()
         };
-        pixmap.fill_path(
-            &path,
-            &paint,
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
+        pm.stroke_path(&path, &paint(c), &stroke, Transform::identity(), None);
     }
 }
 
-pub fn draw_glass_card(
-    pixmap: &mut PixmapMut<'_>,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
+#[allow(clippy::too_many_arguments)]
+pub fn stroke_arc(
+    pm: &mut PixmapMut<'_>,
+    cx: f32,
+    cy: f32,
     r: f32,
-    theme: &GlassTheme,
-    elevated: bool,
+    start: f32,
+    sweep: f32,
+    width: f32,
+    c: Rgba,
 ) {
-    // 1. Soft multi-layer ambient shadow
-    let layers: [(f32, f32, f32); 3] = if theme.is_light {
-        [(2.0, 2.0, 0.55), (5.0, 4.0, 0.35), (9.0, 8.0, 0.2)]
-    } else {
-        [(3.0, 2.0, 0.5), (7.0, 4.0, 0.28), (11.0, 6.0, 0.14)]
-    };
-    for (dy, expand, mul) in layers {
-        if let Some(sp) = rounded_rect_path(
-            x - expand * 0.4,
-            y + dy - expand * 0.2,
-            w + expand * 0.8,
-            h + expand * 0.6,
-            r + expand * 0.35,
-        ) {
-            let mut paint = Paint::default();
-            paint.set_color(
-                theme
-                    .shadow_color
-                    .with_alpha((theme.shadow_color.a as f32 * mul) as u8)
-                    .to_skia(),
-            );
-            paint.anti_alias = true;
-            pixmap.fill_path(&sp, &paint, FillRule::Winding, Transform::identity(), None);
+    if sweep <= 0.1 {
+        return;
+    }
+    let steps = (sweep / 2.0).ceil().max(2.0) as usize;
+    let mut pb = PathBuilder::new();
+    for i in 0..=steps {
+        let a = (start + sweep * i as f32 / steps as f32).to_radians();
+        let (x, y) = (cx + r * a.cos(), cy + r * a.sin());
+        if i == 0 {
+            pb.move_to(x, y);
+        } else {
+            pb.line_to(x, y);
         }
     }
-
-    // 2. Frosted translucent glass body with top-down luminous sheen
-    let (top_col, bot_col) = if elevated {
-        (theme.card_elevated_top, theme.card_elevated_bottom)
-    } else {
-        (theme.card_fill_top, theme.card_fill_bottom)
-    };
-    if let Some(body) = rounded_rect_path(x, y, w, h, r) {
-        if let Some(shader) = LinearGradient::new(
-            Point::from_xy(x, y),
-            Point::from_xy(x + w * 0.15, y + h),
-            vec![
-                GradientStop::new(0.0, top_col.to_skia()),
-                GradientStop::new(0.55, bot_col.to_skia()),
-                GradientStop::new(
-                    1.0,
-                    top_col
-                        .with_alpha((bot_col.a as f32 * 0.92) as u8)
-                        .to_skia(),
-                ),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        ) {
-            let paint = Paint {
-                shader,
-                anti_alias: true,
-                ..Default::default()
-            };
-            pixmap.fill_path(
-                &body,
-                &paint,
-                FillRule::Winding,
-                Transform::identity(),
-                None,
-            );
-        }
-
-        // 3. Diagonal specular glass rim
-        if let Some(rim_shader) = LinearGradient::new(
-            Point::from_xy(x, y),
-            Point::from_xy(x + w, y + h),
-            vec![
-                GradientStop::new(0.0, theme.rim_top.to_skia()),
-                GradientStop::new(
-                    0.5,
-                    theme
-                        .rim_bottom
-                        .with_alpha(
-                            ((theme.rim_top.a as u16 + theme.rim_bottom.a as u16) / 2) as u8,
-                        )
-                        .to_skia(),
-                ),
-                GradientStop::new(1.0, theme.rim_bottom.to_skia()),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        ) {
-            let rim_paint = Paint {
-                shader: rim_shader,
-                anti_alias: true,
-                ..Default::default()
-            };
-            let stroke = Stroke {
-                width: 1.25,
-                ..Default::default()
-            };
-            pixmap.stroke_path(&body, &rim_paint, &stroke, Transform::identity(), None);
-        }
-    }
-
-    // 4. Crisp top inner specular liquid highlight
-    let inset = r.max(8.0).min(w * 0.35);
-    if w > inset * 2.0 + 4.0 {
-        let mut pb = PathBuilder::new();
-        pb.move_to(x + inset, y + 1.2);
-        pb.line_to(x + w - inset, y + 1.2);
-        if let Some(line) = pb.finish() {
-            if let Some(shader) = LinearGradient::new(
-                Point::from_xy(x + inset, y),
-                Point::from_xy(x + w - inset, y),
-                vec![
-                    GradientStop::new(0.0, theme.specular_line.with_alpha(0).to_skia()),
-                    GradientStop::new(0.25, theme.specular_line.to_skia()),
-                    GradientStop::new(0.75, theme.specular_line.to_skia()),
-                    GradientStop::new(1.0, theme.specular_line.with_alpha(0).to_skia()),
-                ],
-                SpreadMode::Pad,
-                Transform::identity(),
-            ) {
-                let paint = Paint {
-                    shader,
-                    anti_alias: true,
-                    ..Default::default()
-                };
-                let stroke = Stroke {
-                    width: 1.0,
-                    line_cap: LineCap::Round,
-                    ..Default::default()
-                };
-                pixmap.stroke_path(&line, &paint, &stroke, Transform::identity(), None);
-            }
-        }
+    if let Some(p) = pb.finish() {
+        let stroke = Stroke {
+            width,
+            line_cap: LineCap::Round,
+            ..Default::default()
+        };
+        pm.stroke_path(&p, &paint(c), &stroke, Transform::identity(), None);
     }
 }
 
-pub fn draw_pill(
-    pixmap: &mut PixmapMut<'_>,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    fill: Rgba,
-    border: Rgba,
-) {
-    let r = h * 0.5;
-    if let Some(path) = rounded_rect_path(x, y, w, h, r) {
-        let mut paint = Paint::default();
-        paint.set_color(fill.to_skia());
-        paint.anti_alias = true;
-        pixmap.fill_path(
-            &path,
-            &paint,
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
-
-        if border.a > 0 {
-            let mut bp = Paint::default();
-            bp.set_color(border.to_skia());
-            bp.anti_alias = true;
-            let stroke = Stroke {
-                width: 1.0,
-                ..Default::default()
-            };
-            pixmap.stroke_path(&path, &bp, &stroke, Transform::identity(), None);
-        }
+#[allow(clippy::too_many_arguments)]
+pub fn stroke_line(pm: &mut PixmapMut<'_>, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, c: Rgba) {
+    let mut pb = PathBuilder::new();
+    pb.move_to(x0, y0);
+    pb.line_to(x1, y1);
+    if let Some(p) = pb.finish() {
+        let stroke = Stroke {
+            width,
+            line_cap: LineCap::Round,
+            ..Default::default()
+        };
+        pm.stroke_path(&p, &paint(c), &stroke, Transform::identity(), None);
     }
 }
 
 pub fn draw_circle(pixmap: &mut PixmapMut<'_>, cx: f32, cy: f32, r: f32, fill: Rgba) {
     if let Some(path) = PathBuilder::from_circle(cx, cy, r) {
-        let mut paint = Paint::default();
-        paint.set_color(fill.to_skia());
-        paint.anti_alias = true;
-        pixmap.fill_path(
-            &path,
-            &paint,
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
+        pixmap.fill_path(&path, &paint(fill), FillRule::Winding, Transform::identity(), None);
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn draw_progress_bar(
-    pixmap: &mut PixmapMut<'_>,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    fraction: f32,
-    track: Rgba,
-    fill: Rgba,
-    show_knob: bool,
-) {
-    let frac = fraction.clamp(0.0, 1.0);
-    draw_pill(pixmap, x, y, w, h, track, Rgba::new(0, 0, 0, 0));
-    let fw = (w * frac).max(if frac > 0.005 { h } else { 0.0 });
-    if fw > 0.5 {
-        draw_pill(pixmap, x, y, fw, h, fill, Rgba::new(0, 0, 0, 0));
-    }
-    if show_knob {
-        let kx = (x + fw).clamp(x + h * 0.5, x + w - h * 0.5);
-        draw_circle(pixmap, kx, y + h * 0.5, h * 0.95, fill);
-    }
-}
-
 pub fn draw_rounded_rgba_image(
     pixmap: &mut PixmapMut<'_>,
     dst_x: f32,
