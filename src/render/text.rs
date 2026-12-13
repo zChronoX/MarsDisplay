@@ -107,6 +107,8 @@ impl OutlineBuilder for SkiaOutlineBuilder {
 
 pub struct TextRenderer {
     cache: HashMap<GlyphKey, (GlyphMetrics, Vec<u8>)>,
+    /// Spaziatura aggiuntiva tra le lettere in px (etichette maiuscole); 0 di norma
+    tracking: f32,
 }
 
 impl Default for TextRenderer {
@@ -119,7 +121,29 @@ impl TextRenderer {
     pub fn new() -> Self {
         Self {
             cache: HashMap::with_capacity(256),
+            tracking: 0.0,
         }
+    }
+
+    /// Imposta la spaziatura tra le lettere per i disegni successivi (0 per tornare normale).
+    pub fn set_tracking(&mut self, px: f32) {
+        self.tracking = px;
+    }
+
+    /// Accorcia `text` con "…" finché sta in `max_w`.
+    pub fn fit(&mut self, weight: FontWeight, size: f32, text: &str, max_w: f32) -> String {
+        if self.measure_width(weight, size, text) <= max_w {
+            return text.to_string();
+        }
+        let mut chars: Vec<char> = text.chars().collect();
+        while !chars.is_empty() {
+            chars.pop();
+            let candidate: String = chars.iter().collect::<String>().trim_end().to_string() + "…";
+            if self.measure_width(weight, size, &candidate) <= max_w {
+                return candidate;
+            }
+        }
+        String::new()
     }
 
     fn glyph(&mut self, weight: FontWeight, ch: char, size: f32) -> &(GlyphMetrics, Vec<u8>) {
@@ -141,11 +165,13 @@ impl TextRenderer {
 
     pub fn measure_width(&mut self, weight: FontWeight, size: f32, text: &str) -> f32 {
         let mut x = 0.0f32;
+        let mut n = 0;
         for ch in text.chars() {
             let (m, _) = self.glyph(weight, ch, size);
             x += m.advance_width;
+            n += 1;
         }
-        x
+        x + self.tracking * (n.max(1) - 1) as f32
     }
 
     pub fn line_ascent(&self, weight: FontWeight, size: f32) -> f32 {
@@ -273,7 +299,7 @@ impl TextRenderer {
                 }
             }
 
-            cursor_x += metrics.advance_width;
+            cursor_x += metrics.advance_width + self.tracking;
         }
     }
 

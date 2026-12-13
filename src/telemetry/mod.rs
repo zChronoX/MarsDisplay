@@ -8,6 +8,7 @@
 //! - Ventole: HWiNFO.
 
 pub mod afterburner;
+pub mod hardware;
 pub mod http;
 pub mod hwinfo;
 pub mod nvml;
@@ -34,6 +35,9 @@ fn push(buf: &mut History, val: f32) {
 
 pub struct TelemetryCollector {
     system: SystemCollector,
+    hw: Arc<hardware::HardwareInfo>,
+    processes: Option<u32>,
+    processes_at: Option<Instant>,
     nvml: Option<NvmlCollector>,
     nvml_retry: Instant,
     ping: Option<Arc<Mutex<Option<u32>>>>,
@@ -45,9 +49,15 @@ pub struct TelemetryCollector {
 
 impl TelemetryCollector {
     pub fn new(ping: Option<Arc<Mutex<Option<u32>>>>) -> Self {
+        let nvml = NvmlCollector::try_new();
+        let mut hw = hardware::read_hardware();
+        hw.gpu_bus = nvml.as_ref().and_then(|n| n.bus.clone());
         Self {
             system: SystemCollector::new(),
-            nvml: NvmlCollector::try_new(),
+            hw: Arc::new(hw),
+            processes: None,
+            processes_at: None,
+            nvml,
             nvml_retry: Instant::now(),
             ping,
             cpu_history: [0.0; HISTORY_LEN],
@@ -64,6 +74,13 @@ impl TelemetryCollector {
         if self.nvml.is_none() && self.nvml_retry.elapsed().as_secs() >= 30 {
             self.nvml_retry = Instant::now();
             self.nvml = NvmlCollector::try_new();
+            if let Some(bus) = self.nvml.as_ref().and_then(|n| n.bus.clone()) {
+                Arc::make_mut(&mut self.hw).gpu_bus = Some(bus);
+            }
+        }
+        if self.processes_at.is_none_or(|t| t.elapsed().as_secs() >= 5) {
+            self.processes_at = Some(Instant::now());
+            self.processes = system::process_count();
         }
         let nv = self.nvml.as_ref().map(|n| n.sample());
         let ab = afterburner::read();
@@ -109,11 +126,8 @@ impl TelemetryCollector {
             gpu_temp_c,
             gpu_vram_used_mb: nv.as_ref().and_then(|n| n.vram_used_mb),
             gpu_vram_total_mb: nv.as_ref().and_then(|n| n.vram_total_mb),
-            gpu_fan_pct: nv
-                .as_ref()
-                .and_then(|n| n.fan_pct)
-                .or_else(|| hw.as_ref().and_then(|h| h.gpu_fan_pct)),
-            gpu_fan_rpm: hw.as_ref().and_then(|h| h.gpu_fan_rpm),
+            gpu_clock_mhz: nv.as_ref().and_then(|n| n.clock_mhz),
+            gpu_mem_clock_mhz: nv.as_ref().and_then(|n| n.mem_clock_mhz),
             gpu_power_w: nv
                 .as_ref()
                 .and_then(|n| n.power_w)
@@ -124,7 +138,8 @@ impl TelemetryCollector {
             disk_used_gb: sys.disk_used_gb,
             disk_total_gb: sys.disk_total_gb,
             disk_usage_pct: sys.disk_usage_pct,
-            fans: hw.as_ref().map(|h| h.fans.clone()).unwrap_or_default(),
+            processes: self.processes,
+            hw: Arc::clone(&self.hw),
             net_down_kbps: sys.net_down_kbps,
             net_up_kbps: sys.net_up_kbps,
             net_ping_ms: self
@@ -160,18 +175,13 @@ fn pick_cpu(
     (temp, power, source)
 }
 
+/// "NVIDIA GeForce RTX 2070" → "GeForce RTX 2070" (la fascia accorcia da sola se serve).
 fn shorten_gpu_name(name: &str) -> String {
-    let s = name
-        .replace("NVIDIA GeForce ", "")
-        .replace("AMD Radeon ", "")
-        .replace("Intel(R) Arc(TM) ", "Arc ");
-    if s.chars().count() > 18 {
-        let mut out: String = s.chars().take(17).collect();
-        out.push('…');
-        out
-    } else {
-        s
-    }
+    name.replace("NVIDIA ", "")
+        .replace("AMD Radeon ", "Radeon ")
+        .replace("Intel(R) Arc(TM) ", "Arc ")
+        .trim()
+        .to_string()
 }
 
 #[cfg(test)]

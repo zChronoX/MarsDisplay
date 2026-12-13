@@ -14,6 +14,7 @@ use windows::Win32::System::Performance::{
     PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterValue,
     PdhOpenQueryW, PDH_FMT_COUNTERVALUE, PDH_FMT_DOUBLE,
 };
+use windows::Win32::System::ProcessStatus::EnumProcesses;
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::GetSystemTimes;
 
@@ -299,4 +300,18 @@ fn is_physical_up(r: &MIB_IF_ROW2) -> bool {
         && r.OperStatus == IfOperStatusUp
         && r.Type != IF_TYPE_SOFTWARE_LOOPBACK
         && r.Type != IF_TYPE_TUNNEL
+}
+
+/// Numero di processi in esecuzione (come "Processi" in AIDA64).
+pub fn process_count() -> Option<u32> {
+    let mut pids = vec![0u32; 2048];
+    loop {
+        let mut needed = 0u32;
+        let bytes = (pids.len() * 4) as u32;
+        unsafe { EnumProcesses(pids.as_mut_ptr(), bytes, &mut needed) }.ok()?;
+        if needed < bytes || pids.len() >= 65536 {
+            return Some(needed / 4);
+        }
+        pids.resize(pids.len() * 2, 0);
+    }
 }

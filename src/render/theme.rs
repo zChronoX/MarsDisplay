@@ -49,37 +49,19 @@ pub struct GlassTheme {
     pub text_secondary: Rgba,
     pub text_muted: Rgba,
     pub accent: Rgba,
-    pub accent_secondary: Rgba,
     pub track_bg: Rgba,
     pub success: Rgba,
     pub warning: Rgba,
-    pub danger: Rgba,
 }
 
 impl GlassTheme {
     pub fn from_config(cfg: &AppConfig) -> Self {
-        let mut t = Self::from_preset(cfg.theme);
-        if let Some(ref hex) = cfg.custom_bg_hex {
-            if let Some((r, g, b)) = parse_hex_rgb(hex) {
-                t.bg_top = Rgba::rgb(r, g, b);
-                t.bg_bottom = Rgba::rgb(
-                    r.saturating_add(12),
-                    g.saturating_add(16),
-                    b.saturating_add(26),
-                );
-            }
-        }
-        if let Some(ref hex) = cfg.custom_accent_hex {
-            if let Some((r, g, b)) = parse_hex_rgb(hex) {
-                t.accent = Rgba::rgb(r, g, b);
-            }
-        }
-        t
+        Self::from_preset(cfg.theme)
     }
 
     pub fn from_preset(preset: ThemePreset) -> Self {
         match preset {
-            ThemePreset::FrostLight => Self {
+            ThemePreset::Light => Self {
                 is_light: true,
                 bg_top: Rgba::rgb(230, 239, 253),
                 bg_bottom: Rgba::rgb(245, 248, 252),
@@ -100,13 +82,11 @@ impl GlassTheme {
                 text_secondary: Rgba::rgb(51, 65, 85),
                 text_muted: Rgba::rgb(100, 116, 139),
                 accent: Rgba::rgb(0, 122, 255),
-                accent_secondary: Rgba::rgb(88, 86, 214),
                 track_bg: Rgba::new(15, 23, 42, 22),
                 success: Rgba::rgb(22, 163, 74),
                 warning: Rgba::rgb(217, 119, 6),
-                danger: Rgba::rgb(220, 38, 38),
             },
-            ThemePreset::MidnightGlass => Self {
+            ThemePreset::Dark => Self {
                 is_light: false,
                 bg_top: Rgba::rgb(6, 17, 43),
                 bg_bottom: Rgba::rgb(13, 37, 84),
@@ -127,77 +107,51 @@ impl GlassTheme {
                 text_secondary: Rgba::rgb(216, 230, 250),
                 text_muted: Rgba::rgb(148, 178, 218),
                 accent: Rgba::rgb(96, 197, 255),
-                accent_secondary: Rgba::rgb(147, 197, 253),
                 track_bg: Rgba::new(255, 255, 255, 34),
                 success: Rgba::rgb(74, 222, 128),
                 warning: Rgba::rgb(251, 191, 36),
-                danger: Rgba::rgb(248, 113, 113),
-            },
-            ThemePreset::BurgundyGlass => Self {
-                is_light: false,
-                bg_top: Rgba::rgb(27, 6, 14),
-                bg_bottom: Rgba::rgb(66, 14, 36),
-                orb_primary: Rgba::new(190, 18, 60, 102),
-                orb_secondary: Rgba::new(225, 29, 72, 72),
-                orb_tertiary: Rgba::new(245, 158, 11, 44),
-                card_fill_top: Rgba::new(255, 230, 238, 32),
-                card_fill_bottom: Rgba::new(255, 210, 224, 15),
-                card_elevated_top: Rgba::new(255, 236, 242, 46),
-                card_elevated_bottom: Rgba::new(255, 218, 230, 22),
-                rim_top: Rgba::new(255, 242, 246, 112),
-                rim_bottom: Rgba::new(255, 195, 215, 30),
-                specular_line: Rgba::new(255, 246, 249, 128),
-                shadow_color: Rgba::new(16, 2, 8, 92),
-                pill_fill: Rgba::new(255, 230, 238, 28),
-                pill_border: Rgba::new(255, 236, 242, 66),
-                text_primary: Rgba::rgb(255, 248, 250),
-                text_secondary: Rgba::rgb(248, 218, 228),
-                text_muted: Rgba::rgb(212, 158, 178),
-                accent: Rgba::rgb(251, 113, 133),
-                accent_secondary: Rgba::rgb(253, 186, 116),
-                track_bg: Rgba::new(255, 235, 242, 34),
-                success: Rgba::rgb(74, 222, 128),
-                warning: Rgba::rgb(251, 191, 36),
-                danger: Rgba::rgb(252, 165, 165),
-            },
-            ThemePreset::EmeraldGlass => Self {
-                is_light: false,
-                bg_top: Rgba::rgb(4, 26, 21),
-                bg_bottom: Rgba::rgb(11, 61, 50),
-                orb_primary: Rgba::new(16, 185, 129, 98),
-                orb_secondary: Rgba::new(20, 184, 166, 76),
-                orb_tertiary: Rgba::new(52, 211, 153, 52),
-                card_fill_top: Rgba::new(220, 255, 246, 32),
-                card_fill_bottom: Rgba::new(195, 245, 232, 15),
-                card_elevated_top: Rgba::new(232, 255, 248, 46),
-                card_elevated_bottom: Rgba::new(205, 248, 236, 22),
-                rim_top: Rgba::new(238, 255, 250, 112),
-                rim_bottom: Rgba::new(175, 240, 222, 30),
-                specular_line: Rgba::new(242, 255, 252, 128),
-                shadow_color: Rgba::new(2, 14, 11, 90),
-                pill_fill: Rgba::new(225, 255, 247, 28),
-                pill_border: Rgba::new(238, 255, 250, 66),
-                text_primary: Rgba::rgb(245, 255, 252),
-                text_secondary: Rgba::rgb(206, 242, 232),
-                text_muted: Rgba::rgb(138, 198, 182),
-                accent: Rgba::rgb(52, 211, 153),
-                accent_secondary: Rgba::rgb(45, 212, 191),
-                track_bg: Rgba::new(230, 255, 248, 34),
-                success: Rgba::rgb(110, 231, 183),
-                warning: Rgba::rgb(251, 191, 36),
-                danger: Rgba::rgb(248, 113, 113),
             },
         }
     }
 }
 
-pub fn parse_hex_rgb(s: &str) -> Option<(u8, u8, u8)> {
-    let hex = s.trim().strip_prefix('#').unwrap_or(s.trim());
-    if hex.len() != 6 {
-        return None;
+/// Colori del pannello "Telemetria" (layout N · Fasce).
+#[derive(Debug, Clone, Copy)]
+pub struct PanelPalette {
+    pub bg: Rgba,
+    pub ink: Rgba,
+    pub mute: Rgba,
+    /// Tracce di gauge e barre
+    pub track: Rgba,
+    /// Tacche secondarie della scala
+    pub tick: Rgba,
+    /// Zona calda (80–100 °C) e temperature alte
+    pub hot: Rgba,
+    /// Linee sottili tra le sezioni
+    pub line: Rgba,
+}
+
+impl PanelPalette {
+    pub fn for_preset(p: ThemePreset) -> Self {
+        match p {
+            ThemePreset::Dark => Self {
+                bg: Rgba::rgb(0x11, 0x13, 0x16),
+                ink: Rgba::rgb(0xF1, 0xF2, 0xF4),
+                mute: Rgba::rgb(0x8E, 0x94, 0x9C),
+                track: Rgba::rgb(0x26, 0x2A, 0x30),
+                tick: Rgba::rgb(0x5A, 0x60, 0x6A),
+                hot: Rgba::rgb(0xFF, 0x8A, 0x3D),
+                line: Rgba::rgb(0x2A, 0x2E, 0x35),
+            },
+            ThemePreset::Light => Self {
+                bg: Rgba::rgb(0xF2, 0xF3, 0xF5),
+                ink: Rgba::rgb(0x15, 0x18, 0x1C),
+                mute: Rgba::rgb(0x5B, 0x62, 0x6C),
+                track: Rgba::rgb(0xDD, 0xE0, 0xE5),
+                tick: Rgba::rgb(0xB3, 0xB8, 0xC0),
+                hot: Rgba::rgb(0xC2, 0x41, 0x0C),
+                line: Rgba::rgb(0xD6, 0xDA, 0xE0),
+            },
+        }
     }
-    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-    Some((r, g, b))
 }

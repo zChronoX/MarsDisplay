@@ -2,8 +2,8 @@
 
 use crate::render::theme::{GlassTheme, Rgba};
 use tiny_skia::{
-    FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Paint, Path, PathBuilder, PixmapMut,
-    Point, RadialGradient, SpreadMode, Stroke, Transform,
+    FillRule, GradientStop, LineCap, LinearGradient, Paint, Path, PathBuilder, PixmapMut, Point,
+    RadialGradient, SpreadMode, Stroke, Transform,
 };
 
 pub fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
@@ -344,147 +344,6 @@ pub fn draw_progress_bar(
         let kx = (x + fw).clamp(x + h * 0.5, x + w - h * 0.5);
         draw_circle(pixmap, kx, y + h * 0.5, h * 0.95, fill);
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn draw_ring_gauge(
-    pixmap: &mut PixmapMut<'_>,
-    cx: f32,
-    cy: f32,
-    radius: f32,
-    thickness: f32,
-    fraction: f32,
-    track: Rgba,
-    fill: Rgba,
-) {
-    let mut track_paint = Paint::default();
-    track_paint.set_color(track.to_skia());
-    track_paint.anti_alias = true;
-    let stroke = Stroke {
-        width: thickness,
-        line_cap: LineCap::Round,
-        ..Default::default()
-    };
-    if let Some(circle) = PathBuilder::from_circle(cx, cy, radius) {
-        pixmap.stroke_path(&circle, &track_paint, &stroke, Transform::identity(), None);
-    }
-
-    let frac = fraction.clamp(0.0, 1.0);
-    if frac <= 0.005 {
-        return;
-    }
-    let steps = ((frac * 64.0).ceil() as usize).max(4);
-    let start_angle = -std::f32::consts::FRAC_PI_2;
-    let sweep = frac * std::f32::consts::TAU;
-    let mut pb = PathBuilder::new();
-    for i in 0..=steps {
-        let t = i as f32 / steps as f32;
-        let ang = start_angle + sweep * t;
-        let px = cx + radius * ang.cos();
-        let py = cy + radius * ang.sin();
-        if i == 0 {
-            pb.move_to(px, py);
-        } else {
-            pb.line_to(px, py);
-        }
-    }
-    if let Some(arc) = pb.finish() {
-        let mut fill_paint = Paint::default();
-        fill_paint.set_color(fill.to_skia());
-        fill_paint.anti_alias = true;
-        pixmap.stroke_path(&arc, &fill_paint, &stroke, Transform::identity(), None);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn draw_sparkline(
-    pixmap: &mut PixmapMut<'_>,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    values: &[f32],
-    max_val: f32,
-    line_color: Rgba,
-    fill_alpha: u8,
-) {
-    if values.len() < 2 || w <= 2.0 || h <= 2.0 {
-        return;
-    }
-    let denom = max_val.max(1e-3);
-    let n = values.len();
-    let mut pts = Vec::with_capacity(n);
-    for (i, &v) in values.iter().enumerate() {
-        let px = x + (i as f32 / (n - 1) as f32) * w;
-        let norm = (v / denom).clamp(0.0, 1.0);
-        let py = y + h - norm * (h - 6.0) - 3.0;
-        pts.push((px, py));
-    }
-
-    // Area fill
-    let mut area_pb = PathBuilder::new();
-    area_pb.move_to(pts[0].0, y + h);
-    area_pb.line_to(pts[0].0, pts[0].1);
-    for i in 0..pts.len() - 1 {
-        let (x0, y0) = pts[i];
-        let (x1, y1) = pts[i + 1];
-        let mx = (x0 + x1) * 0.5;
-        area_pb.cubic_to(mx, y0, mx, y1, x1, y1);
-    }
-    area_pb.line_to(pts[n - 1].0, y + h);
-    area_pb.close();
-    if let Some(area) = area_pb.finish() {
-        if let Some(shader) = LinearGradient::new(
-            Point::from_xy(x, y),
-            Point::from_xy(x, y + h),
-            vec![
-                GradientStop::new(0.0, line_color.with_alpha(fill_alpha).to_skia()),
-                GradientStop::new(1.0, line_color.with_alpha(0).to_skia()),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        ) {
-            let paint = Paint {
-                shader,
-                anti_alias: true,
-                ..Default::default()
-            };
-            pixmap.fill_path(
-                &area,
-                &paint,
-                FillRule::Winding,
-                Transform::identity(),
-                None,
-            );
-        }
-    }
-
-    // Smooth curve line
-    let mut line_pb = PathBuilder::new();
-    line_pb.move_to(pts[0].0, pts[0].1);
-    for i in 0..pts.len() - 1 {
-        let (x0, y0) = pts[i];
-        let (x1, y1) = pts[i + 1];
-        let mx = (x0 + x1) * 0.5;
-        line_pb.cubic_to(mx, y0, mx, y1, x1, y1);
-    }
-    if let Some(line) = line_pb.finish() {
-        let mut paint = Paint::default();
-        paint.set_color(line_color.to_skia());
-        paint.anti_alias = true;
-        let stroke = Stroke {
-            width: 2.0,
-            line_cap: LineCap::Round,
-            line_join: LineJoin::Round,
-            ..Default::default()
-        };
-        pixmap.stroke_path(&line, &paint, &stroke, Transform::identity(), None);
-    }
-
-    // Glowing dot on latest point
-    let (lx, ly) = pts[n - 1];
-    draw_circle(pixmap, lx, ly, 4.5, line_color.with_alpha(65));
-    draw_circle(pixmap, lx, ly, 2.5, line_color);
 }
 
 pub fn draw_rounded_rgba_image(

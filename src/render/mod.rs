@@ -9,7 +9,7 @@ use crate::config::{AppConfig, Orientation};
 use crate::media::MediaSnapshot;
 use crate::render::background::CustomBackground;
 use crate::render::text::TextRenderer;
-use crate::render::theme::GlassTheme;
+use crate::render::theme::PanelPalette;
 use crate::telemetry::weather::WeatherSnapshot;
 use crate::telemetry::TelemetrySnapshot;
 use std::path::Path;
@@ -22,11 +22,8 @@ struct ChromeKey {
     width: u32,
     height: u32,
     theme: crate::config::ThemePreset,
-    custom_bg_hex: Option<String>,
-    custom_accent_hex: Option<String>,
     background: Option<String>,
     dim: u8,
-    show_fans: bool,
 }
 
 impl ChromeKey {
@@ -35,11 +32,8 @@ impl ChromeKey {
             width: cfg.width,
             height: cfg.height,
             theme: cfg.theme,
-            custom_bg_hex: cfg.custom_bg_hex.clone(),
-            custom_accent_hex: cfg.custom_accent_hex.clone(),
             background: cfg.background_path.clone().filter(|p| !p.trim().is_empty()),
             dim: cfg.background_dim,
-            show_fans: cfg.show_fans,
         }
     }
 }
@@ -93,10 +87,10 @@ impl FrameRenderer {
         if self.frame.width() != cfg.width || self.frame.height() != cfg.height {
             self.frame = Pixmap::new(cfg.width.max(1), cfg.height.max(1)).expect("pixmap");
         }
-        let theme = GlassTheme::from_config(cfg);
+        let palette = PanelPalette::for_preset(cfg.theme);
         let key = ChromeKey::of(cfg);
         if self.chrome_key.as_ref() != Some(&key) {
-            self.rebuild_chrome(cfg, &theme, &key);
+            self.rebuild_chrome(cfg, &palette, &key);
             self.chrome_key = Some(key);
         }
 
@@ -105,7 +99,7 @@ impl FrameRenderer {
             (Some(bg), _) if bg.is_animated() => {
                 bg.advance();
                 bg.draw_into(&mut self.frame.as_mut());
-                panel::draw_chrome(&mut self.frame.as_mut(), &mut self.text, &theme, cfg, false);
+                panel::draw_chrome(&mut self.frame.as_mut(), &mut self.text, &palette, false);
             }
             (_, Some(chrome)) => self.frame.data_mut().copy_from_slice(chrome.data()),
             _ => {}
@@ -115,8 +109,7 @@ impl FrameRenderer {
         self.marquee = panel::draw_content(
             &mut self.frame.as_mut(),
             &mut self.text,
-            &theme,
-            cfg,
+            &palette,
             tele,
             media,
             weather,
@@ -125,13 +118,13 @@ impl FrameRenderer {
         (self.frame.data(), self.frame.width(), self.frame.height())
     }
 
-    fn rebuild_chrome(&mut self, cfg: &AppConfig, theme: &GlassTheme, key: &ChromeKey) {
+    fn rebuild_chrome(&mut self, cfg: &AppConfig, palette: &PanelPalette, key: &ChromeKey) {
         self.custom_bg = key.background.as_ref().and_then(|p| {
             CustomBackground::load(
                 Path::new(p),
                 cfg.width,
                 cfg.height,
-                theme.bg_top,
+                palette.bg,
                 cfg.background_dim,
             )
             .ok()
@@ -144,9 +137,9 @@ impl FrameRenderer {
             }
             Some(bg) => {
                 bg.draw_into(&mut chrome.as_mut());
-                panel::draw_chrome(&mut chrome.as_mut(), &mut self.text, theme, cfg, false);
+                panel::draw_chrome(&mut chrome.as_mut(), &mut self.text, palette, false);
             }
-            None => panel::draw_chrome(&mut chrome.as_mut(), &mut self.text, theme, cfg, true),
+            None => panel::draw_chrome(&mut chrome.as_mut(), &mut self.text, palette, true),
         }
         self.chrome = Some(chrome);
     }
@@ -208,12 +201,7 @@ mod tests {
             MediaSnapshot::sample_demo(),
             WeatherSnapshot::sample_demo(),
         );
-        for theme in [
-            ThemePreset::FrostLight,
-            ThemePreset::MidnightGlass,
-            ThemePreset::BurgundyGlass,
-            ThemePreset::EmeraldGlass,
-        ] {
+        for theme in [ThemePreset::Dark, ThemePreset::Light] {
             let cfg = AppConfig {
                 theme,
                 ..Default::default()

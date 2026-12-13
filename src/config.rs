@@ -5,22 +5,29 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemePreset {
+    /// Telemetria scuro (predefinito)
     #[default]
-    FrostLight,
-    MidnightGlass,
-    BurgundyGlass,
-    EmeraldGlass,
+    Dark,
+    /// Telemetria chiaro
+    Light,
+}
+
+impl ThemePreset {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dark => "Scuro",
+            Self::Light => "Chiaro",
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for ThemePreset {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let s = String::deserialize(deserializer)?;
+        // I vecchi temi "Liquid Glass" chiari diventano Chiaro, tutti gli altri Scuro
         match s.trim().to_ascii_lowercase().as_str() {
-            "frost_light" | "frost" => Ok(Self::FrostLight),
-            "midnight_glass" | "midnight" | "obsidian_mono" | "obsidian" => Ok(Self::MidnightGlass),
-            "burgundy_glass" | "burgundy" => Ok(Self::BurgundyGlass),
-            "emerald_glass" | "emerald" => Ok(Self::EmeraldGlass),
-            _ => Ok(Self::FrostLight),
+            "light" | "chiaro" | "frost_light" | "frost" => Ok(Self::Light),
+            _ => Ok(Self::Dark),
         }
     }
 }
@@ -97,11 +104,8 @@ pub enum Ms9132PixFmt {
 #[serde(default)]
 pub struct AppConfig {
     pub theme: ThemePreset,
-    pub custom_bg_hex: Option<String>,
-    pub custom_accent_hex: Option<String>,
     pub background_path: Option<String>,
     pub background_dim: u8,
-    pub show_fans: bool,
     pub weather_city: String,
     pub ping_host: String,
     pub backend: BackendKind,
@@ -121,12 +125,9 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            theme: ThemePreset::FrostLight,
-            custom_bg_hex: None,
-            custom_accent_hex: None,
+            theme: ThemePreset::Dark,
             background_path: None,
             background_dim: 25,
-            show_fans: false,
             weather_city: "Milano".to_string(),
             ping_host: "1.1.1.1".to_string(),
             backend: BackendKind::Auto,
@@ -228,12 +229,9 @@ mod tests {
     #[test]
     fn toml_round_trip_and_legacy_theme_fallback() {
         let cfg = AppConfig {
-            theme: ThemePreset::BurgundyGlass,
-            custom_bg_hex: Some("#081020".to_string()),
-            custom_accent_hex: Some("#4EA1FF".to_string()),
+            theme: ThemePreset::Light,
             background_path: Some("wallpaper.gif".to_string()),
             background_dim: 35,
-            show_fans: true,
             weather_city: "Roma".to_string(),
             ping_host: "8.8.8.8".to_string(),
             backend: BackendKind::HlvmaxSerial,
@@ -256,6 +254,11 @@ mod tests {
 
         let legacy: AppConfig =
             toml::from_str("mode = \"auto\"\ntheme = \"obsidian_mono\"\n").expect("legacy");
-        assert_eq!(legacy.theme, ThemePreset::MidnightGlass);
+        assert_eq!(legacy.theme, ThemePreset::Dark);
+        let old_light: AppConfig = toml::from_str(
+            "theme = \"frost_light\"\nshow_fans = true\ncustom_bg_hex = \"#000000\"\n",
+        )
+        .expect("vecchia config");
+        assert_eq!(old_light.theme, ThemePreset::Light);
     }
 }

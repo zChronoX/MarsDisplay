@@ -120,7 +120,7 @@ pub fn parse_open_meteo_forecast_json(
 fn wmo_code_to_italian(code: u32) -> (&'static str, WeatherIcon) {
     match code {
         0 => ("Sereno", WeatherIcon::Sun),
-        1 | 2 => ("Poco nuv.", WeatherIcon::PartlyCloudy),
+        1 | 2 => ("Poco nuvoloso", WeatherIcon::PartlyCloudy),
         3 => ("Nuvoloso", WeatherIcon::Cloud),
         45 | 48 => ("Nebbia", WeatherIcon::Fog),
         51..=67 | 80..=82 => ("Pioggia", WeatherIcon::Rain),
@@ -157,7 +157,7 @@ mod tests {
         assert_eq!(parsed.temp_c, Some(19.4));
         assert_eq!(parsed.min_c, Some(10.8));
         assert_eq!(parsed.max_c, Some(22.1));
-        assert_eq!(parsed.condition, "Poco nuv.");
+        assert_eq!(parsed.condition, "Poco nuvoloso");
         assert_eq!(parsed.icon, WeatherIcon::PartlyCloudy);
         assert!(parsed.ok);
     }

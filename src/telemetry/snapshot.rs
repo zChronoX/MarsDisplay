@@ -1,5 +1,8 @@
 //! Dati mostrati sul pannello (senza dipendenze da Windows: usati anche dall'anteprima).
 
+use super::hardware::HardwareInfo;
+use std::sync::Arc;
+
 pub const HISTORY_LEN: usize = 60;
 pub type History = [f32; HISTORY_LEN];
 
@@ -34,8 +37,8 @@ pub struct TelemetrySnapshot {
     pub gpu_temp_c: Option<f32>,
     pub gpu_vram_used_mb: Option<u64>,
     pub gpu_vram_total_mb: Option<u64>,
-    pub gpu_fan_pct: Option<u32>,
-    pub gpu_fan_rpm: Option<u32>,
+    pub gpu_clock_mhz: Option<u32>,
+    pub gpu_mem_clock_mhz: Option<u32>,
     pub gpu_power_w: Option<f32>,
     pub ram_used_gb: f32,
     pub ram_total_gb: f32,
@@ -43,7 +46,10 @@ pub struct TelemetrySnapshot {
     pub disk_used_gb: f32,
     pub disk_total_gb: f32,
     pub disk_usage_pct: f32,
-    pub fans: Vec<(String, u32)>,
+    /// Processi in esecuzione
+    pub processes: Option<u32>,
+    /// Modelli e caratteristiche fisse (CPU, scheda madre, RAM, bus GPU)
+    pub hw: Arc<HardwareInfo>,
     pub net_down_kbps: f32,
     pub net_up_kbps: f32,
     pub net_ping_ms: Option<u32>,
@@ -68,8 +74,8 @@ impl Default for TelemetrySnapshot {
             gpu_temp_c: None,
             gpu_vram_used_mb: None,
             gpu_vram_total_mb: None,
-            gpu_fan_pct: None,
-            gpu_fan_rpm: None,
+            gpu_clock_mhz: None,
+            gpu_mem_clock_mhz: None,
             gpu_power_w: None,
             ram_used_gb: 0.0,
             ram_total_gb: 0.0,
@@ -77,7 +83,8 @@ impl Default for TelemetrySnapshot {
             disk_used_gb: 0.0,
             disk_total_gb: 0.0,
             disk_usage_pct: 0.0,
-            fans: Vec::new(),
+            processes: None,
+            hw: Arc::default(),
             net_down_kbps: 0.0,
             net_up_kbps: 0.0,
             net_ping_ms: None,
@@ -100,13 +107,13 @@ impl TelemetrySnapshot {
             cpu_freq_mhz: Some(4150),
             cpu_power_w: Some(42.6),
             cpu_source: CpuSensorSource::Afterburner,
-            gpu_name: "RTX 2070".to_string(),
+            gpu_name: "GeForce RTX 2070".to_string(),
             gpu_usage_pct: Some(61.0),
             gpu_temp_c: Some(48.0),
             gpu_vram_used_mb: Some(4280),
             gpu_vram_total_mb: Some(8192),
-            gpu_fan_pct: Some(42),
-            gpu_fan_rpm: Some(1180),
+            gpu_clock_mhz: Some(1905),
+            gpu_mem_clock_mhz: Some(7000),
             gpu_power_w: Some(132.0),
             ram_used_gb: 9.8,
             ram_total_gb: 16.0,
@@ -114,10 +121,8 @@ impl TelemetrySnapshot {
             disk_used_gb: 540.0,
             disk_total_gb: 930.0,
             disk_usage_pct: 58.1,
-            fans: vec![
-                ("CPU Fan".to_string(), 1120),
-                ("Case Front".to_string(), 940),
-            ],
+            processes: Some(214),
+            hw: Arc::new(HardwareInfo::sample_demo()),
             net_down_kbps: 12_690.0,
             net_up_kbps: 1_840.0,
             net_ping_ms: Some(14),

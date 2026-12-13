@@ -102,10 +102,8 @@ fn flag_value(args: &[String], flag: &str) -> Option<String> {
 
 fn parse_theme(args: &[String], default: ThemePreset) -> ThemePreset {
     match flag_value(args, "--theme").as_deref() {
-        Some("frost") => ThemePreset::FrostLight,
-        Some("midnight") => ThemePreset::MidnightGlass,
-        Some("burgundy") => ThemePreset::BurgundyGlass,
-        Some("emerald") => ThemePreset::EmeraldGlass,
+        Some("dark" | "scuro") => ThemePreset::Dark,
+        Some("light" | "chiaro") => ThemePreset::Light,
         _ => default,
     }
 }
@@ -147,6 +145,19 @@ fn cmd_sensors() {
     let mut c = TelemetryCollector::new(None);
     std::thread::sleep(Duration::from_millis(1000));
     let s = c.sample();
+    let hw = &s.hw;
+    println!(
+        "Hardware -> CPU {} ({}) | scheda madre {} (chipset {}) | RAM {} {} GB in {} moduli | GPU {} {}",
+        hw.cpu_name,
+        hw.cores_label(),
+        hw.board.as_deref().unwrap_or("?"),
+        hw.chipset.as_deref().unwrap_or("?"),
+        hw.ram_label(),
+        hw.ram.as_ref().map_or(0, |r| r.total_gb),
+        hw.ram.as_ref().map_or(0, |r| r.modules),
+        s.gpu_name,
+        hw.gpu_bus.as_deref().unwrap_or("")
+    );
     println!(
         "Pannello -> CPU {:.0}% {:?} MHz {:?} °C {:?} W (fonte: {}) | GPU {} {:?}% {:?} °C",
         s.cpu_usage_pct,
@@ -278,7 +289,6 @@ fn ensure_parent(path: &str) {
 fn cmd_snapshot_panel(args: &[String], out: &str) -> CliResult {
     let mut cfg = AppConfig::load_or_default();
     cfg.theme = parse_theme(args, cfg.theme);
-    cfg.show_fans |= args.iter().any(|a| a == "--show-fans");
     if let Some(bg) = flag_value(args, "--bg") {
         cfg.background_path = Some(bg);
     }
@@ -298,9 +308,6 @@ fn cmd_snapshot_panel(args: &[String], out: &str) -> CliResult {
             t.gpu_vram_used_mb = demo.gpu_vram_used_mb;
             t.gpu_vram_total_mb = demo.gpu_vram_total_mb;
             t.gpu_power_w = demo.gpu_power_w;
-        }
-        if t.fans.is_empty() {
-            t.fans = demo.fans.clone();
         }
         t.net_ping_ms = t.net_ping_ms.or(demo.net_ping_ms);
         t.cpu_history = demo.cpu_history;
@@ -328,7 +335,6 @@ fn cmd_snapshot_panel(args: &[String], out: &str) -> CliResult {
 fn cmd_snapshot_desktop(args: &[String], out: &str) -> CliResult {
     let mut cfg = AppConfig::load_or_default();
     cfg.theme = parse_theme(args, cfg.theme);
-    cfg.show_fans |= args.iter().any(|a| a == "--show-fans");
     let num = |f: &str, d: u32| {
         flag_value(args, f)
             .and_then(|s| s.parse().ok())
@@ -391,8 +397,8 @@ fn print_help() {
     println!("  mars-display.exe [--minimized]");
     println!("  mars-display.exe --sensors                      diagnostica sensori (Afterburner, HWiNFO, Windows)");
     println!("  mars-display.exe --list-devices");
-    println!("  mars-display.exe --snapshot <out.png> [--theme frost|midnight|burgundy|emerald] [--demo] [--show-fans] [--idle-media] [--bg FILE]");
-    println!("  mars-display.exe --snapshot-desktop <out.png> [--theme ...] [--idle-media] [--win-w N --win-h N]");
-    println!("  mars-display.exe --dry-run-hlvmax <out.bin> [--theme ...]");
+    println!("  mars-display.exe --snapshot <out.png> [--theme dark|light] [--demo] [--idle-media] [--bg FILE]");
+    println!("  mars-display.exe --snapshot-desktop <out.png> [--theme dark|light] [--idle-media] [--win-w N --win-h N]");
+    println!("  mars-display.exe --dry-run-hlvmax <out.bin> [--theme dark|light]");
     println!("  mars-display.exe --dry-run-ms9132 <out.bin> [--pixfmt rgb888|uyvy] [--width N] [--height N]");
 }

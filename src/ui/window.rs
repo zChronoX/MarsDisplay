@@ -34,7 +34,6 @@ pub enum UiAction {
     SetJpegQuality(u8),
     ReconnectUsb,
     SavePng,
-    ToggleShowFans,
     ToggleAutostart,
     ToggleStartMinimized,
     OpenConfigFile,
@@ -318,28 +317,22 @@ pub fn render_desktop_window(
         rx + 20.0,
         c1_y + 16.0,
         theme.text_muted,
-        "TEMA LIQUID GLASS",
+        "TEMA DEL PANNELLO",
     );
 
     let themes = [
         (
-            ThemePreset::FrostLight,
-            "Frost Light",
-            Rgba::rgb(225, 237, 253),
+            ThemePreset::Dark,
+            "Telemetria scuro",
+            Rgba::rgb(0x11, 0x13, 0x16),
         ),
         (
-            ThemePreset::MidnightGlass,
-            "Midnight",
-            Rgba::rgb(17, 48, 108),
+            ThemePreset::Light,
+            "Telemetria chiaro",
+            Rgba::rgb(0xF2, 0xF3, 0xF5),
         ),
-        (
-            ThemePreset::BurgundyGlass,
-            "Burgundy",
-            Rgba::rgb(122, 18, 52),
-        ),
-        (ThemePreset::EmeraldGlass, "Emerald", Rgba::rgb(12, 108, 84)),
     ];
-    let th_w = (rw - 40.0 - 24.0) / 4.0;
+    let th_w = (rw - 40.0 - 8.0) / 2.0;
     let th_y = c1_y + 38.0;
     for (i, (t, label, swatch)) in themes.iter().enumerate() {
         let bx = rx + 20.0 + i as f32 * (th_w + 8.0);
@@ -637,7 +630,7 @@ pub fn render_desktop_window(
         rx + 20.0,
         r3_lbl_y,
         theme.text_muted,
-        "FREQUENZA (FPS)",
+        "ANIMAZIONI (FPS)",
     );
     let fps_opts = [15u32, 30, 60];
     let fw = (left_group_w - 12.0) / 3.0;
@@ -836,17 +829,12 @@ pub fn render_desktop_window(
         );
     }
 
-    // 3 compact Apple-style switches across the middle row
+    // Interruttori: avvio con Windows, avvio ridotto nella tray
     let toggle_y = c3_y + (c3_h * 0.38).max(52.0);
-    let tog_w = (rw - 64.0) / 3.0;
+    let tog_w = (rw - 52.0) / 2.0;
     let auto_on = state.autostart_on;
 
     let toggles = [
-        (
-            "Mostra Ventole",
-            state.cfg.show_fans,
-            UiAction::ToggleShowFans,
-        ),
         ("Avvio Windows", auto_on, UiAction::ToggleAutostart),
         (
             "Avvia in Tray",

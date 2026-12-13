@@ -66,11 +66,8 @@ const TIMER_UI_POLL_ID: usize = 1;
 
 const MENU_OPEN: usize = 1001;
 const MENU_WEATHER: usize = 1002;
-const MENU_THEME_FROST: usize = 1003;
-const MENU_THEME_MIDNIGHT: usize = 1004;
-const MENU_THEME_BURGUNDY: usize = 1005;
-const MENU_THEME_EMERALD: usize = 1006;
-const MENU_TOGGLE_FANS: usize = 1007;
+const MENU_THEME_DARK: usize = 1003;
+const MENU_THEME_LIGHT: usize = 1004;
 const MENU_PAUSE: usize = 1008;
 const MENU_EXIT: usize = 1009;
 
@@ -525,10 +522,6 @@ fn handle_ui_action(action: UiAction) {
                 }
                 rt.shared.wake();
             }
-            UiAction::ToggleShowFans => {
-                rt.cfg.show_fans = !rt.cfg.show_fans;
-                config_changed = true;
-            }
             UiAction::ToggleAutostart => {
                 let target = !rt.autostart_on;
                 match autostart::set(target) {
@@ -622,18 +615,17 @@ fn show_tray_menu(hwnd: HWND) {
     let Ok(hmenu) = (unsafe { CreatePopupMenu() }) else {
         return;
     };
-    let (theme, show_fans, paused, city) = APP_STATE.with(|cell| {
+    let (theme, paused, city) = APP_STATE.with(|cell| {
         cell.borrow()
             .as_ref()
             .map(|rt| {
                 (
                     rt.cfg.theme,
-                    rt.cfg.show_fans,
                     rt.shared.paused.load(Ordering::Relaxed),
                     rt.cfg.weather_city.clone(),
                 )
             })
-            .unwrap_or((ThemePreset::FrostLight, false, false, "Milano".to_string()))
+            .unwrap_or((ThemePreset::Dark, false, "Milano".to_string()))
     });
 
     unsafe {
@@ -651,57 +643,19 @@ fn show_tray_menu(hwnd: HWND) {
             PCWSTR(wide(&weather_lbl).as_ptr()),
         );
         let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(
-            hmenu,
-            MF_STRING
-                | if theme == ThemePreset::FrostLight {
-                    MF_CHECKED
-                } else {
-                    MF_UNCHECKED
-                },
-            MENU_THEME_FROST,
-            PCWSTR(wide("Tema: Frost Light").as_ptr()),
-        );
-        let _ = AppendMenuW(
-            hmenu,
-            MF_STRING
-                | if theme == ThemePreset::MidnightGlass {
-                    MF_CHECKED
-                } else {
-                    MF_UNCHECKED
-                },
-            MENU_THEME_MIDNIGHT,
-            PCWSTR(wide("Tema: Midnight Glass").as_ptr()),
-        );
-        let _ = AppendMenuW(
-            hmenu,
-            MF_STRING
-                | if theme == ThemePreset::BurgundyGlass {
-                    MF_CHECKED
-                } else {
-                    MF_UNCHECKED
-                },
-            MENU_THEME_BURGUNDY,
-            PCWSTR(wide("Tema: Burgundy Glass").as_ptr()),
-        );
-        let _ = AppendMenuW(
-            hmenu,
-            MF_STRING
-                | if theme == ThemePreset::EmeraldGlass {
-                    MF_CHECKED
-                } else {
-                    MF_UNCHECKED
-                },
-            MENU_THEME_EMERALD,
-            PCWSTR(wide("Tema: Emerald Glass").as_ptr()),
-        );
+        for (preset, id) in [
+            (ThemePreset::Dark, MENU_THEME_DARK),
+            (ThemePreset::Light, MENU_THEME_LIGHT),
+        ] {
+            let check = if theme == preset {
+                MF_CHECKED
+            } else {
+                MF_UNCHECKED
+            };
+            let lbl = wide(&format!("Tema: {}", preset.label()));
+            let _ = AppendMenuW(hmenu, MF_STRING | check, id, PCWSTR(lbl.as_ptr()));
+        }
         let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(
-            hmenu,
-            MF_STRING | if show_fans { MF_CHECKED } else { MF_UNCHECKED },
-            MENU_TOGGLE_FANS,
-            PCWSTR(wide("Mostra Ventole sul pannello").as_ptr()),
-        );
         let pause_label = if paused {
             "Riprendi streaming"
         } else {
@@ -760,17 +714,8 @@ unsafe extern "system" fn tray_wnd_proc(
                     open_or_focus_window();
                     handle_ui_action(UiAction::FocusCityInput);
                 }
-                MENU_THEME_FROST => handle_ui_action(UiAction::SetTheme(ThemePreset::FrostLight)),
-                MENU_THEME_MIDNIGHT => {
-                    handle_ui_action(UiAction::SetTheme(ThemePreset::MidnightGlass))
-                }
-                MENU_THEME_BURGUNDY => {
-                    handle_ui_action(UiAction::SetTheme(ThemePreset::BurgundyGlass))
-                }
-                MENU_THEME_EMERALD => {
-                    handle_ui_action(UiAction::SetTheme(ThemePreset::EmeraldGlass))
-                }
-                MENU_TOGGLE_FANS => handle_ui_action(UiAction::ToggleShowFans),
+                MENU_THEME_DARK => handle_ui_action(UiAction::SetTheme(ThemePreset::Dark)),
+                MENU_THEME_LIGHT => handle_ui_action(UiAction::SetTheme(ThemePreset::Light)),
                 MENU_PAUSE => {
                     APP_STATE.with(|cell| {
                         if let Some(rt) = cell.borrow_mut().as_mut() {

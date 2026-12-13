@@ -1,807 +1,871 @@
-//! Schermata del pannello 360×960 (layout attuale "Liquid Glass").
+//! Schermata del pannello 360×960: layout "Telemetria · Fasce" (bozza N), temi scuro e chiaro.
+//!
+//! Dall'alto: ora e meteo; fascia CPU (modello, core/thread), gauge della temperatura con
+//! carico sull'anello interno, carico · potenza · clock; scheda madre (chipset, bus GPU,
+//! processi) tra due linee sottili; fascia GPU con gauge e carico · potenza · VRAM; barre di
+//! memoria (tipo e velocità reale) e disco C:; rete; brano in riproduzione.
 //!
 //! Il disegno è diviso in due strati:
-//! - `draw_chrome`: sfondo, card, icone ed etichette fisse. Cambia solo con tema, sfondo o
-//!   opzioni, quindi `FrameRenderer` lo disegna una volta e poi lo copia (memcpy).
-//! - `draw_content`: numeri, grafici, meteo, musica. Ridisegnato a ogni aggiornamento.
+//! - `draw_chrome`: sfondo, linee, scale dei gauge, etichette fisse. `FrameRenderer` lo
+//!   disegna una volta e poi lo copia.
+//! - `draw_content`: tutti i valori, ridisegnati a ogni aggiornamento.
 
-use crate::config::AppConfig;
 use crate::media::MediaSnapshot;
-use crate::render::draw::{
-    draw_ambient_background, draw_circle, draw_glass_card, draw_pill, draw_progress_bar,
-    draw_ring_gauge, draw_rounded_rgba_image, draw_sparkline, rounded_rect_path,
-};
-use crate::render::icons::{
-    draw_icon_cpu, draw_icon_disk, draw_icon_fan, draw_icon_gpu, draw_icon_music,
-    draw_icon_network, draw_icon_platform, draw_icon_ram, draw_icon_weather,
-};
+use crate::render::draw::draw_rounded_rgba_image;
+use crate::render::icons::{draw_icon_music, draw_icon_weather};
 use crate::render::text::{FontWeight, TextRenderer};
-use crate::render::theme::GlassTheme;
+use crate::render::theme::{PanelPalette, Rgba};
 use crate::telemetry::weather::WeatherSnapshot;
 use crate::telemetry::TelemetrySnapshot;
-use tiny_skia::{Paint, PixmapMut, Stroke, Transform};
+use tiny_skia::{FillRule, LineCap, Paint, PathBuilder, PixmapMut, Rect, Stroke, Transform};
 
-const MARGIN: f32 = 16.0;
-const CPU_Y: f32 = 98.0;
-const GPU_Y: f32 = 296.0;
-const CARD_H: f32 = 186.0;
-const SPLIT_Y: f32 = 494.0;
-const SPLIT_H: f32 = 126.0;
-const GAP: f32 = 12.0;
-const NET_Y: f32 = 632.0;
-const NET_H: f32 = 152.0;
-const MUS_Y: f32 = 796.0;
-const MUS_H: f32 = 148.0;
-const ART: f32 = 112.0;
-const ART_R: f32 = 18.0;
+// Coordinate prese dalla bozza N (misurate sul rendering del browser, pixel per pixel)
+const L: f32 = 20.0; // margine sinistro
+const R: f32 = 340.0; // margine destro
+const MID: f32 = 180.0;
 
-/// Colonne della riga RAM / Disco / (Ventole): (x, larghezza) di ogni card.
-fn split_columns(w: f32, show_fans: bool) -> Vec<(f32, f32)> {
-    let card_w = w - MARGIN * 2.0;
-    let n = if show_fans { 3.0 } else { 2.0 };
-    let cw = (card_w - GAP * (n - 1.0)) / n;
-    (0..n as usize)
-        .map(|i| (MARGIN + i as f32 * (cw + GAP), cw))
-        .collect()
+const CPU_BAND: f32 = 102.0;
+const CPU_GAUGE: f32 = 127.0; // origine del riquadro 312×206 del gauge
+const CPU_STATS: f32 = 319.0;
+const BOARD_TOP: f32 = 374.0;
+const BOARD_BOTTOM: f32 = 455.0;
+const GPU_BAND: f32 = 474.0;
+const GPU_GAUGE: f32 = 499.0;
+const GPU_STATS: f32 = 691.0;
+const MEM_Y: f32 = 747.0;
+const DISK_Y: f32 = 789.0;
+const NET_Y: f32 = 836.0;
+const MUSIC_LINE: f32 = 883.0;
+const MUSIC_Y: f32 = 896.0;
+
+const GAUGE_R: f32 = 96.0;
+const LOAD_R: f32 = 76.0;
+const ARC_START: f32 = 150.0; // gradi, 0 = destra, senso orario
+const ARC_SWEEP: f32 = 240.0;
+const TEMP_MIN: f32 = 20.0;
+const TEMP_MAX: f32 = 100.0;
+const HOT_FROM: f32 = 80.0;
+
+const LABEL: f32 = 11.0; // etichette maiuscole spaziate
+const LABEL_TRACKING: f32 = 1.32; // 0,12 em
+
+fn gauge_center(top: f32) -> (f32, f32) {
+    (MID, top + GAUGE_R + 30.0)
 }
 
-pub fn draw_chrome(
-    pixmap: &mut PixmapMut<'_>,
-    text: &mut TextRenderer,
-    theme: &GlassTheme,
-    cfg: &AppConfig,
-    with_ambient: bool,
+// ----------------------------------------------------------------------- primitive
+
+fn paint(c: Rgba) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.set_color(c.to_skia());
+    p.anti_alias = true;
+    p
+}
+
+fn fill_rect(pm: &mut PixmapMut<'_>, x: f32, y: f32, w: f32, h: f32, c: Rgba) {
+    if let Some(r) = Rect::from_xywh(x, y, w, h) {
+        pm.fill_rect(r, &paint(c), Transform::identity(), None);
+    }
+}
+
+/// Linea orizzontale da 1 px allineata ai pixel (nitida).
+fn hline(pm: &mut PixmapMut<'_>, y: f32, c: Rgba) {
+    fill_rect(pm, L, y.floor(), R - L, 1.0, c);
+}
+
+fn round_bar(pm: &mut PixmapMut<'_>, x: f32, y: f32, w: f32, h: f32, c: Rgba) {
+    round_rect(pm, x, y, w, h, h / 2.0, c);
+}
+
+fn bar(pm: &mut PixmapMut<'_>, y: f32, h: f32, frac: f32, track: Rgba, fill: Rgba) {
+    round_bar(pm, L, y, R - L, h, track);
+    let w = (R - L) * frac.clamp(0.0, 1.0);
+    if w >= h {
+        round_bar(pm, L, y, w, h, fill);
+    }
+}
+
+fn stroke_arc(
+    pm: &mut PixmapMut<'_>,
+    cx: f32,
+    cy: f32,
+    r: f32,
+    start: f32,
+    sweep: f32,
+    width: f32,
+    c: Rgba,
 ) {
-    if with_ambient {
-        draw_ambient_background(pixmap, theme, None);
+    if sweep <= 0.1 {
+        return;
     }
-    let w = pixmap.width() as f32;
-    let card_w = w - MARGIN * 2.0;
-
-    for (y, label) in [(CPU_Y, Some("CPU")), (GPU_Y, None)] {
-        draw_glass_card(pixmap, MARGIN, y, card_w, CARD_H, 22.0, theme, false);
-        if let Some(label) = label {
-            text.draw_text(
-                pixmap,
-                FontWeight::Medium,
-                13.5,
-                MARGIN + 40.0,
-                y + 15.0,
-                theme.text_secondary,
-                label,
-            );
+    let steps = (sweep / 2.0).ceil().max(2.0) as usize;
+    let mut pb = PathBuilder::new();
+    for i in 0..=steps {
+        let a = (start + sweep * i as f32 / steps as f32).to_radians();
+        let (x, y) = (cx + r * a.cos(), cy + r * a.sin());
+        if i == 0 {
+            pb.move_to(x, y);
+        } else {
+            pb.line_to(x, y);
         }
     }
-    draw_icon_cpu(pixmap, MARGIN + 16.0, CPU_Y + 15.0, 17.0, theme.accent);
-    draw_icon_gpu(
-        pixmap,
-        MARGIN + 16.0,
-        GPU_Y + 15.0,
-        17.0,
-        theme.accent_secondary,
-    );
-
-    let cols = split_columns(w, cfg.show_fans);
-    let compact = cfg.show_fans;
-    for (i, &(x, cw)) in cols.iter().enumerate() {
-        draw_glass_card(pixmap, x, SPLIT_Y, cw, SPLIT_H, 22.0, theme, false);
-        match i {
-            0 => {
-                draw_icon_ram(pixmap, x + 14.0, SPLIT_Y + 14.0, 16.0, theme.accent);
-                text.draw_text(
-                    pixmap,
-                    FontWeight::Medium,
-                    12.5,
-                    x + 36.0,
-                    SPLIT_Y + 14.0,
-                    theme.text_secondary,
-                    "RAM",
-                );
-            }
-            1 => {
-                draw_icon_disk(
-                    pixmap,
-                    x + 14.0,
-                    SPLIT_Y + 14.0,
-                    16.0,
-                    theme.accent_secondary,
-                );
-                let title = if compact { "C:" } else { "DISCO C:" };
-                text.draw_text(
-                    pixmap,
-                    FontWeight::Medium,
-                    12.5,
-                    x + 36.0,
-                    SPLIT_Y + 14.0,
-                    theme.text_secondary,
-                    title,
-                );
-            }
-            _ => {
-                draw_icon_fan(pixmap, x + 12.0, SPLIT_Y + 14.0, 15.0, theme.accent);
-                text.draw_text(
-                    pixmap,
-                    FontWeight::Medium,
-                    12.0,
-                    x + 32.0,
-                    SPLIT_Y + 14.0,
-                    theme.text_secondary,
-                    "FAN",
-                );
-            }
-        }
+    if let Some(p) = pb.finish() {
+        let stroke = Stroke {
+            width,
+            line_cap: LineCap::Round,
+            ..Default::default()
+        };
+        pm.stroke_path(&p, &paint(c), &stroke, Transform::identity(), None);
     }
-
-    draw_glass_card(pixmap, MARGIN, NET_Y, card_w, NET_H, 22.0, theme, false);
-    draw_icon_network(pixmap, MARGIN + 16.0, NET_Y + 15.0, 17.0, theme.accent);
-    text.draw_text(
-        pixmap,
-        FontWeight::Medium,
-        13.5,
-        MARGIN + 40.0,
-        NET_Y + 15.0,
-        theme.text_secondary,
-        "RETE",
-    );
-
-    draw_glass_card(pixmap, MARGIN, MUS_Y, card_w, MUS_H, 24.0, theme, true);
 }
 
-/// Disegna i dati. Restituisce `true` se c'è un'animazione in corso (titolo che scorre).
+fn stroke_line(pm: &mut PixmapMut<'_>, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, c: Rgba) {
+    let mut pb = PathBuilder::new();
+    pb.move_to(x0, y0);
+    pb.line_to(x1, y1);
+    if let Some(p) = pb.finish() {
+        let stroke = Stroke {
+            width,
+            line_cap: LineCap::Round,
+            ..Default::default()
+        };
+        pm.stroke_path(&p, &paint(c), &stroke, Transform::identity(), None);
+    }
+}
+
+// --------------------------------------------------------------------------- testo
+
+#[derive(Clone, Copy)]
+enum Align {
+    Left,
+    Center,
+    Right,
+}
+
 #[allow(clippy::too_many_arguments)]
+fn text(
+    pm: &mut PixmapMut<'_>,
+    t: &mut TextRenderer,
+    w: FontWeight,
+    size: f32,
+    x: f32,
+    y: f32,
+    c: Rgba,
+    s: &str,
+    a: Align,
+) {
+    match a {
+        Align::Left => t.draw_text(pm, w, size, x, y, c, s),
+        Align::Center => t.draw_text_centered(pm, w, size, x, y, c, s),
+        Align::Right => t.draw_text_right(pm, w, size, x, y, c, s),
+    }
+}
+
+/// Etichetta maiuscola, 11 px Medium, spaziata come nella bozza.
+fn label(pm: &mut PixmapMut<'_>, t: &mut TextRenderer, x: f32, y: f32, c: Rgba, s: &str, a: Align) {
+    t.set_tracking(LABEL_TRACKING);
+    text(
+        pm,
+        t,
+        FontWeight::Medium,
+        LABEL,
+        x,
+        y,
+        c,
+        &s.to_uppercase(),
+        a,
+    );
+    t.set_tracking(0.0);
+}
+
+fn label_width(t: &mut TextRenderer, s: &str) -> f32 {
+    t.set_tracking(LABEL_TRACKING);
+    let w = t.measure_width(FontWeight::Medium, LABEL, &s.to_uppercase());
+    t.set_tracking(0.0);
+    w
+}
+
+/// Decimali all'italiana: 4,15 GHz.
+fn comma(v: f32, decimals: usize) -> String {
+    format!("{v:.decimals$}").replace('.', ",")
+}
+
+fn dash<T: ToString>(v: Option<T>) -> String {
+    v.map(|v| v.to_string()).unwrap_or_else(|| "—".to_string())
+}
+
+// -------------------------------------------------------------------- strato fisso
+
+pub fn draw_chrome(pm: &mut PixmapMut<'_>, t: &mut TextRenderer, p: &PanelPalette, with_bg: bool) {
+    if with_bg {
+        pm.fill(p.bg.to_skia());
+    }
+    for (band, gauge, stats, name, cols) in [
+        (
+            CPU_BAND,
+            CPU_GAUGE,
+            CPU_STATS,
+            "CPU",
+            ["Carico", "Potenza", "Clock"],
+        ),
+        (
+            GPU_BAND,
+            GPU_GAUGE,
+            GPU_STATS,
+            "GPU",
+            ["Carico", "Potenza", "VRAM"],
+        ),
+    ] {
+        hline(pm, band + 24.0, p.line);
+        draw_gauge_scale(pm, gauge, p);
+        let (_, cy) = gauge_center(gauge);
+        label(pm, t, MID, cy - 54.0, p.mute, name, Align::Center);
+        stat_labels(pm, t, stats, p, cols);
+    }
+
+    hline(pm, BOARD_TOP, p.line);
+    hline(pm, BOARD_BOTTOM, p.line);
+    label(
+        pm,
+        t,
+        R,
+        BOARD_TOP + 12.0,
+        p.mute,
+        "Scheda madre",
+        Align::Right,
+    );
+    stat_labels(
+        pm,
+        t,
+        BOARD_TOP + 33.0,
+        p,
+        ["Chipset", "Bus GPU", "Processi"],
+    );
+
+    label(pm, t, L, MEM_Y + 3.0, p.mute, "Memoria", Align::Left);
+    round_bar(pm, L, MEM_Y + 25.0, R - L, 4.0, p.track);
+    label(pm, t, L, DISK_Y + 3.0, p.mute, "Disco C:", Align::Left);
+    round_bar(pm, L, DISK_Y + 25.0, R - L, 4.0, p.track);
+
+    hline(pm, MUSIC_LINE, p.line);
+}
+
+fn stat_labels(
+    pm: &mut PixmapMut<'_>,
+    t: &mut TextRenderer,
+    y: f32,
+    p: &PanelPalette,
+    cols: [&str; 3],
+) {
+    label(pm, t, L, y, p.mute, cols[0], Align::Left);
+    label(pm, t, MID, y, p.mute, cols[1], Align::Center);
+    label(pm, t, R, y, p.mute, cols[2], Align::Right);
+}
+
+fn draw_gauge_scale(pm: &mut PixmapMut<'_>, top: f32, p: &PanelPalette) {
+    let (cx, cy) = gauge_center(top);
+    let mut temp = TEMP_MIN;
+    while temp <= TEMP_MAX + 0.1 {
+        let a = (ARC_START + ARC_SWEEP * (temp - TEMP_MIN) / (TEMP_MAX - TEMP_MIN)).to_radians();
+        let major = (temp as i32) % 20 == 0;
+        let (r0, r1) = (GAUGE_R + 12.0, GAUGE_R + if major { 22.0 } else { 17.0 });
+        let c = if temp >= HOT_FROM {
+            p.hot
+        } else if major {
+            p.mute
+        } else {
+            p.tick
+        };
+        stroke_line(
+            pm,
+            cx + r0 * a.cos(),
+            cy + r0 * a.sin(),
+            cx + r1 * a.cos(),
+            cy + r1 * a.sin(),
+            if major { 1.6 } else { 1.0 },
+            c,
+        );
+        temp += 5.0;
+    }
+    stroke_arc(pm, cx, cy, GAUGE_R, ARC_START, ARC_SWEEP, 12.0, p.track);
+    stroke_arc(pm, cx, cy, LOAD_R, ARC_START, ARC_SWEEP, 3.0, p.track);
+}
+
+// ------------------------------------------------------------------------ contenuto
+
+/// Disegna i valori. Restituisce `true` se c'è un'animazione in corso (titolo che scorre).
 pub fn draw_content(
-    pixmap: &mut PixmapMut<'_>,
-    text: &mut TextRenderer,
-    theme: &GlassTheme,
-    cfg: &AppConfig,
+    pm: &mut PixmapMut<'_>,
+    t: &mut TextRenderer,
+    p: &PanelPalette,
     tele: &TelemetrySnapshot,
     media: &MediaSnapshot,
     weather: &WeatherSnapshot,
-    elapsed_secs: f64,
+    elapsed: f64,
 ) -> bool {
-    let w = pixmap.width() as f32;
-    let card_w = w - MARGIN * 2.0;
-
-    draw_header(pixmap, text, theme, weather, w);
+    draw_header(pm, t, p, weather);
+    let hw = &tele.hw;
 
     // CPU
-    let cpu_sub = match (tele.cpu_freq_mhz, tele.cpu_power_w) {
-        (Some(mhz), Some(p)) => format!("{:.2} GHz  ·  {p:.0} W", mhz as f32 / 1000.0),
-        (Some(mhz), None) => format!("{:.2} GHz", mhz as f32 / 1000.0),
-        (None, Some(p)) => format!("{p:.0} W"),
-        (None, None) => "Processore".to_string(),
-    };
-    draw_compute_values(
-        pixmap,
-        text,
-        theme,
-        CPU_Y,
-        Some(tele.cpu_usage_pct),
+    band(pm, t, p, CPU_BAND, &hw.cpu_name, &hw.cores_label());
+    gauge_values(
+        pm,
+        t,
+        p,
+        CPU_GAUGE,
         tele.cpu_temp_c,
-        &cpu_sub,
-        &tele.cpu_history,
-        theme.accent,
+        Some(tele.cpu_usage_pct),
+    );
+    let clock = tele
+        .cpu_freq_mhz
+        .map(|m| format!("{} GHz", comma(m as f32 / 1000.0, 2)));
+    stat_values(
+        pm,
+        t,
+        p,
+        CPU_STATS,
+        [
+            format!("{:.0}%", tele.cpu_usage_pct),
+            tele.cpu_power_w.map_or("—".into(), |w| format!("{w:.0} W")),
+            dash(clock),
+        ],
+    );
+
+    // Scheda madre
+    let board = hw.board.as_deref().unwrap_or("Scheda madre");
+    let max_w = R - L - label_width(t, "Scheda madre") - 16.0;
+    let board = t.fit(FontWeight::Medium, 15.0, board, max_w);
+    text(
+        pm,
+        t,
+        FontWeight::Medium,
+        15.0,
+        L,
+        BOARD_TOP + 9.0,
+        p.ink,
+        &board,
+        Align::Left,
+    );
+    stat_values(
+        pm,
+        t,
+        p,
+        BOARD_TOP + 33.0,
+        [
+            dash(hw.chipset.as_deref()),
+            dash(hw.gpu_bus.as_deref()),
+            dash(tele.processes),
+        ],
     );
 
     // GPU
-    text.draw_text_clipped(
-        pixmap,
-        FontWeight::Medium,
-        13.5,
-        MARGIN + 40.0,
-        GPU_Y + 15.0,
-        theme.text_secondary,
-        &tele.gpu_name,
-        MARGIN + 40.0,
-        MARGIN + card_w - 72.0,
-    );
-    let gpu_sub = match (
-        tele.gpu_vram_used_mb,
-        tele.gpu_vram_total_mb,
-        tele.gpu_power_w,
-    ) {
-        (Some(u), Some(t), Some(p)) => {
-            format!(
-                "{:.1}/{:.0} GB  ·  {p:.0} W",
-                u as f32 / 1024.0,
-                t as f32 / 1024.0
-            )
-        }
-        (Some(u), Some(t), None) => {
-            format!("VRAM {:.1}/{:.0} GB", u as f32 / 1024.0, t as f32 / 1024.0)
-        }
-        (_, _, Some(p)) => format!("{p:.0} W"),
-        _ => "Scheda video".to_string(),
+    let clocks = match (tele.gpu_clock_mhz, tele.gpu_mem_clock_mhz) {
+        (Some(c), Some(m)) => format!("{c} MHz · {m} MHz"),
+        (Some(c), None) => format!("{c} MHz"),
+        _ => String::new(),
     };
-    draw_compute_values(
-        pixmap,
-        text,
-        theme,
-        GPU_Y,
-        tele.gpu_usage_pct,
-        tele.gpu_temp_c,
-        &gpu_sub,
-        &tele.gpu_history,
-        theme.accent_secondary,
+    band(pm, t, p, GPU_BAND, &tele.gpu_name, &clocks);
+    gauge_values(pm, t, p, GPU_GAUGE, tele.gpu_temp_c, tele.gpu_usage_pct);
+    let vram = match (tele.gpu_vram_used_mb, tele.gpu_vram_total_mb) {
+        (Some(u), Some(tot)) => Some(format!(
+            "{} / {:.0} GB",
+            comma(u as f32 / 1024.0, 1),
+            tot as f32 / 1024.0
+        )),
+        _ => None,
+    };
+    stat_values(
+        pm,
+        t,
+        p,
+        GPU_STATS,
+        [
+            tele.gpu_usage_pct
+                .map_or("—".into(), |u| format!("{u:.0}%")),
+            tele.gpu_power_w.map_or("—".into(), |w| format!("{w:.0} W")),
+            dash(vram),
+        ],
     );
 
-    // RAM / Disco / Ventole
-    let cols = split_columns(w, cfg.show_fans);
-    let compact = cfg.show_fans;
-    let (rx, rw) = cols[0];
-    let ram_sub = if compact {
-        format!("{:.0}/{:.0}G", tele.ram_used_gb, tele.ram_total_gb)
-    } else {
-        format!("{:.1} / {:.0} GB", tele.ram_used_gb, tele.ram_total_gb)
-    };
-    draw_split_values(
-        pixmap,
-        text,
-        theme,
-        rx,
-        rw,
-        tele.ram_usage_pct,
-        &ram_sub,
-        compact,
-        theme.accent,
-    );
-    let (dx, dw) = cols[1];
-    let disk_sub = if compact {
-        format!("{:.0}/{:.0}G", tele.disk_used_gb, tele.disk_total_gb)
-    } else {
-        format!("{:.0} / {:.0} GB", tele.disk_used_gb, tele.disk_total_gb)
-    };
-    draw_split_values(
-        pixmap,
-        text,
-        theme,
-        dx,
-        dw,
-        tele.disk_usage_pct,
-        &disk_sub,
-        compact,
-        theme.accent_secondary,
-    );
-    if let Some(&(fx, fw)) = cols.get(2) {
-        draw_fan_values(pixmap, text, theme, fx, fw, tele);
+    // Memoria e disco
+    let ram_sub = hw.ram_label();
+    if !ram_sub.is_empty() {
+        let x = L + label_width(t, "Memoria") + 10.0;
+        text(
+            pm,
+            t,
+            FontWeight::Regular,
+            12.0,
+            x,
+            MEM_Y + 2.0,
+            p.mute,
+            &ram_sub,
+            Align::Left,
+        );
     }
+    let ram = format!(
+        "{} / {:.0} GB",
+        comma(tele.ram_used_gb, 1),
+        tele.ram_total_gb
+    );
+    text(
+        pm,
+        t,
+        FontWeight::Regular,
+        15.0,
+        R,
+        MEM_Y,
+        p.ink,
+        &ram,
+        Align::Right,
+    );
+    bar(
+        pm,
+        MEM_Y + 25.0,
+        4.0,
+        tele.ram_usage_pct / 100.0,
+        p.track,
+        p.ink,
+    );
+    let disk = format!("{:.0} / {:.0} GB", tele.disk_used_gb, tele.disk_total_gb);
+    text(
+        pm,
+        t,
+        FontWeight::Regular,
+        15.0,
+        R,
+        DISK_Y,
+        p.ink,
+        &disk,
+        Align::Right,
+    );
+    bar(
+        pm,
+        DISK_Y + 25.0,
+        4.0,
+        tele.disk_usage_pct / 100.0,
+        p.track,
+        p.ink,
+    );
 
-    draw_network(pixmap, text, theme, tele, card_w);
-    draw_media(pixmap, text, theme, media, card_w, elapsed_secs)
+    draw_network(pm, t, p, tele);
+    draw_music(pm, t, p, media, elapsed)
 }
 
 fn draw_header(
-    pixmap: &mut PixmapMut<'_>,
-    text: &mut TextRenderer,
-    theme: &GlassTheme,
-    weather: &WeatherSnapshot,
-    w: f32,
+    pm: &mut PixmapMut<'_>,
+    t: &mut TextRenderer,
+    p: &PanelPalette,
+    w: &WeatherSnapshot,
 ) {
     let now = crate::util::local_time();
-    let time_str = format!("{:02}:{:02}", now.wHour, now.wMinute);
-    text.draw_text(
-        pixmap,
+    text(
+        pm,
+        t,
         FontWeight::Light,
-        42.0,
-        MARGIN + 2.0,
+        44.0,
+        L,
         14.0,
-        theme.text_primary,
-        &time_str,
+        p.ink,
+        &format!("{:02}:{:02}", now.wHour, now.wMinute),
+        Align::Left,
     );
-    text.draw_text(
-        pixmap,
+    text(
+        pm,
+        t,
         FontWeight::Regular,
-        13.0,
-        MARGIN + 4.0,
+        14.0,
+        L,
         66.0,
-        theme.text_muted,
+        p.mute,
         &italian_date(now.wDayOfWeek, now.wDay, now.wMonth),
+        Align::Left,
     );
 
-    let temp = weather
-        .temp_c
-        .map(|t| format!("{t:.0}°"))
-        .unwrap_or_else(|| "--°".to_string());
-    let temp_w = text.measure_width(FontWeight::Light, 26.0, &temp);
-    let cond_w = text.measure_width(FontWeight::Regular, 12.0, &weather.condition);
-    let icon_x = (w - MARGIN - temp_w - cond_w - 30.0).max(158.0);
-    draw_icon_weather(pixmap, icon_x, 22.0, 22.0, weather.icon, theme.text_primary);
-    text.draw_text_right(
-        pixmap,
-        FontWeight::Regular,
-        12.0,
-        w - MARGIN - temp_w - 6.0,
-        29.0,
-        theme.text_secondary,
-        &weather.condition,
-    );
-    text.draw_text_right(
-        pixmap,
+    let temp = w.temp_c.map_or("--°".to_string(), |v| format!("{v:.0}°"));
+    let temp_w = t.measure_width(FontWeight::Light, 30.0, &temp);
+    text(
+        pm,
+        t,
         FontWeight::Light,
-        26.0,
-        w - MARGIN,
-        19.0,
-        theme.text_primary,
+        30.0,
+        R,
+        23.0,
+        p.ink,
         &temp,
+        Align::Right,
     );
+    // Icona della condizione attuale, a sinistra della temperatura
+    draw_icon_weather(pm, R - temp_w - 36.0, 27.0, 28.0, w.icon, p.ink);
 
-    let minmax = match (weather.min_c, weather.max_c) {
-        (Some(mn), Some(mx)) => format!("↓{mn:.0}° ↑{mx:.0}° · {}", weather.city),
-        _ => weather.city.clone(),
+    let cond = match (w.min_c, w.max_c) {
+        (Some(mn), Some(mx)) => format!("{} · {mn:.0}° / {mx:.0}°", w.condition),
+        _ => w.condition.clone(),
     };
-    let mm_x = (w - MARGIN - text.measure_width(FontWeight::Regular, 12.0, &minmax)).max(154.0);
-    text.draw_text_clipped(
-        pixmap,
+    let cond = t.fit(FontWeight::Regular, 14.0, &cond, 170.0);
+    text(
+        pm,
+        t,
         FontWeight::Regular,
-        12.0,
-        mm_x,
-        58.0,
-        theme.text_muted,
-        &minmax,
-        154.0,
-        w - MARGIN,
+        14.0,
+        R,
+        66.0,
+        p.mute,
+        &cond,
+        Align::Right,
     );
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_compute_values(
-    pixmap: &mut PixmapMut<'_>,
-    text: &mut TextRenderer,
-    theme: &GlassTheme,
+/// Fascia con il nome a sinistra e un dettaglio a destra.
+fn band(
+    pm: &mut PixmapMut<'_>,
+    t: &mut TextRenderer,
+    p: &PanelPalette,
     y: f32,
-    usage: Option<f32>,
+    name: &str,
+    right: &str,
+) {
+    let right_w = t.measure_width(FontWeight::Regular, 14.0, right);
+    let name = t.fit(FontWeight::Medium, 15.0, name, R - L - right_w - 12.0);
+    text(
+        pm,
+        t,
+        FontWeight::Medium,
+        15.0,
+        L,
+        y,
+        p.ink,
+        &name,
+        Align::Left,
+    );
+    text(
+        pm,
+        t,
+        FontWeight::Regular,
+        14.0,
+        R,
+        y,
+        p.mute,
+        right,
+        Align::Right,
+    );
+}
+
+fn gauge_values(
+    pm: &mut PixmapMut<'_>,
+    t: &mut TextRenderer,
+    p: &PanelPalette,
+    top: f32,
     temp: Option<f32>,
-    sub: &str,
-    history: &[f32],
-    color: crate::render::theme::Rgba,
+    load: Option<f32>,
 ) {
-    let card_w = pixmap.width() as f32 - MARGIN * 2.0;
-    let temp_str = temp
-        .map(|t| format!("{t:.0}°"))
-        .unwrap_or_else(|| "--°".to_string());
-    draw_temp_pill(
-        pixmap,
-        text,
-        theme,
-        MARGIN + card_w - 64.0,
-        y + 12.0,
-        50.0,
-        &temp_str,
-        temp,
+    let (cx, cy) = gauge_center(top);
+    let hot = temp.is_some_and(|v| v >= HOT_FROM);
+    let color = if hot { p.hot } else { p.ink };
+    if let Some(v) = temp {
+        let frac = ((v - TEMP_MIN) / (TEMP_MAX - TEMP_MIN)).clamp(0.0, 1.0);
+        stroke_arc(
+            pm,
+            cx,
+            cy,
+            GAUGE_R,
+            ARC_START,
+            ARC_SWEEP * frac,
+            12.0,
+            color,
+        );
+    }
+    if let Some(l) = load {
+        stroke_arc(
+            pm,
+            cx,
+            cy,
+            LOAD_R,
+            ARC_START,
+            ARC_SWEEP * (l / 100.0).clamp(0.0, 1.0),
+            3.0,
+            p.mute,
+        );
+    }
+    // Numero grande + "°C" piccolo, centrati insieme
+    let num = temp.map_or("--".to_string(), |v| format!("{v:.0}"));
+    let nw = t.measure_width(FontWeight::Thin, 74.0, &num);
+    let uw = t.measure_width(FontWeight::Light, 27.0, "°C");
+    let x0 = cx - (nw + uw) / 2.0;
+    text(
+        pm,
+        t,
+        FontWeight::Thin,
+        74.0,
+        x0,
+        cy - 47.0,
+        color,
+        &num,
+        Align::Left,
     );
-
-    let pct = usage
-        .map(|u| format!("{u:.0}%"))
-        .unwrap_or_else(|| "--%".to_string());
-    text.draw_text(
-        pixmap,
+    text(
+        pm,
+        t,
         FontWeight::Light,
-        40.0,
-        MARGIN + 16.0,
-        y + 42.0,
-        theme.text_primary,
-        &pct,
-    );
-    text.draw_text_clipped(
-        pixmap,
-        FontWeight::Regular,
-        12.0,
-        MARGIN + 18.0,
-        y + 96.0,
-        theme.text_muted,
-        sub,
-        MARGIN + 18.0,
-        MARGIN + card_w - 78.0,
-    );
-    draw_ring_gauge(
-        pixmap,
-        MARGIN + card_w - 42.0,
-        y + 74.0,
-        21.0,
-        5.0,
-        usage.unwrap_or(0.0) / 100.0,
-        theme.track_bg,
-        color,
-    );
-    draw_sparkline(
-        pixmap,
-        MARGIN + 14.0,
-        y + 118.0,
-        card_w - 28.0,
-        54.0,
-        history,
-        100.0,
-        color,
-        if theme.is_light { 58 } else { 54 },
+        27.0,
+        x0 + nw,
+        cy - 32.0,
+        p.mute,
+        "°C",
+        Align::Left,
     );
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_split_values(
-    pixmap: &mut PixmapMut<'_>,
-    text: &mut TextRenderer,
-    theme: &GlassTheme,
-    x: f32,
-    w: f32,
-    pct: f32,
-    sub: &str,
-    compact: bool,
-    color: crate::render::theme::Rgba,
+fn stat_values(
+    pm: &mut PixmapMut<'_>,
+    t: &mut TextRenderer,
+    p: &PanelPalette,
+    y: f32,
+    v: [String; 3],
 ) {
-    let y = SPLIT_Y;
-    let size = if compact { 26.0 } else { 30.0 };
-    text.draw_text(
-        pixmap,
+    let y = y + 16.0;
+    text(
+        pm,
+        t,
         FontWeight::Light,
-        size,
-        x + 14.0,
-        y + 39.0,
-        theme.text_primary,
-        &format!("{pct:.0}%"),
+        18.0,
+        L,
+        y,
+        p.ink,
+        &v[0],
+        Align::Left,
     );
-    text.draw_text_clipped(
-        pixmap,
-        FontWeight::Regular,
-        11.5,
-        x + 14.0,
-        y + 80.0,
-        theme.text_muted,
-        sub,
-        x + 14.0,
-        x + w - 12.0,
-    );
-    draw_progress_bar(
-        pixmap,
-        x + 14.0,
-        y + SPLIT_H - 20.0,
-        w - 28.0,
-        5.5,
-        pct / 100.0,
-        theme.track_bg,
-        color,
-        false,
-    );
-}
-
-fn draw_fan_values(
-    pixmap: &mut PixmapMut<'_>,
-    text: &mut TextRenderer,
-    theme: &GlassTheme,
-    x: f32,
-    w: f32,
-    tele: &TelemetrySnapshot,
-) {
-    let y = SPLIT_Y;
-    let (value, label, color) = if let Some((name, rpm)) = tele.fans.first() {
-        (rpm.to_string(), name.as_str(), theme.text_primary)
-    } else if let Some(pct) = tele.gpu_fan_pct {
-        (format!("{pct}%"), "GPU Fan", theme.text_primary)
-    } else if let Some(rpm) = tele.gpu_fan_rpm {
-        (rpm.to_string(), "GPU RPM", theme.text_primary)
-    } else {
-        ("--".to_string(), "RPM", theme.text_muted)
-    };
-    text.draw_text(
-        pixmap,
+    text(
+        pm,
+        t,
         FontWeight::Light,
-        24.0,
-        x + 12.0,
-        y + 40.0,
-        color,
-        &value,
+        18.0,
+        MID,
+        y,
+        p.ink,
+        &v[1],
+        Align::Center,
     );
-    text.draw_text_clipped(
-        pixmap,
-        FontWeight::Regular,
-        11.0,
-        x + 12.0,
-        y + 78.0,
-        theme.text_muted,
-        label,
-        x + 12.0,
-        x + w - 10.0,
+    text(
+        pm,
+        t,
+        FontWeight::Light,
+        18.0,
+        R,
+        y,
+        p.ink,
+        &v[2],
+        Align::Right,
     );
 }
 
 fn draw_network(
-    pixmap: &mut PixmapMut<'_>,
-    text: &mut TextRenderer,
-    theme: &GlassTheme,
+    pm: &mut PixmapMut<'_>,
+    t: &mut TextRenderer,
+    p: &PanelPalette,
     tele: &TelemetrySnapshot,
-    card_w: f32,
 ) {
-    let (ping_txt, ping_dot) = match tele.net_ping_ms {
-        Some(ms) => {
-            let dot = if ms <= 45 {
-                theme.success
-            } else if ms <= 100 {
-                theme.warning
-            } else {
-                theme.danger
-            };
-            (format!("{ms} ms"), dot)
-        }
-        None => ("-- ms".to_string(), theme.text_muted),
-    };
-    let ping_w = (text.measure_width(FontWeight::Medium, 11.5, &ping_txt) + 28.0).max(66.0);
-    let ping_x = MARGIN + card_w - 14.0 - ping_w;
-    draw_pill(
-        pixmap,
-        ping_x,
-        NET_Y + 12.0,
-        ping_w,
+    let (down, unit) = rate(tele.net_down_kbps);
+    let big = format!("↓ {down}");
+    text(
+        pm,
+        t,
+        FontWeight::Light,
         24.0,
-        theme.pill_fill,
-        theme.pill_border,
+        L,
+        NET_Y,
+        p.ink,
+        &big,
+        Align::Left,
     );
-    draw_circle(pixmap, ping_x + 11.0, NET_Y + 24.0, 3.3, ping_dot);
-    text.draw_text(
-        pixmap,
-        FontWeight::Medium,
-        11.5,
-        ping_x + 19.0,
-        NET_Y + 16.5,
-        theme.text_primary,
-        &ping_txt,
+    let bw = t.measure_width(FontWeight::Light, 24.0, &big);
+    text(
+        pm,
+        t,
+        FontWeight::Light,
+        13.0,
+        L + bw + 5.0,
+        NET_Y + 10.0,
+        p.mute,
+        unit,
+        Align::Left,
     );
 
-    text.draw_text(
-        pixmap,
-        FontWeight::Regular,
-        18.5,
-        MARGIN + 16.0,
-        NET_Y + 44.0,
-        theme.text_primary,
-        &format!("↓ {}", format_rate(tele.net_down_kbps)),
-    );
-    text.draw_text_right(
-        pixmap,
+    let (up, up_unit) = rate(tele.net_up_kbps);
+    let ping = tele
+        .net_ping_ms
+        .map_or("-- ms".to_string(), |ms| format!("{ms} ms"));
+    let right = format!("↑ {up} {up_unit} · {ping}");
+    text(
+        pm,
+        t,
         FontWeight::Regular,
         15.0,
-        MARGIN + card_w - 16.0,
-        NET_Y + 47.0,
-        theme.text_muted,
-        &format!("↑ {}", format_rate(tele.net_up_kbps)),
-    );
-
-    let max_net = tele
-        .net_down_history
-        .iter()
-        .chain(tele.net_up_history.iter())
-        .copied()
-        .fold(100.0f32, f32::max);
-    let fill = if theme.is_light { 50 } else { 44 };
-    draw_sparkline(
-        pixmap,
-        MARGIN + 14.0,
-        NET_Y + 82.0,
-        card_w - 28.0,
-        56.0,
-        &tele.net_down_history,
-        max_net,
-        theme.accent,
-        fill,
-    );
-    draw_sparkline(
-        pixmap,
-        MARGIN + 14.0,
-        NET_Y + 82.0,
-        card_w - 28.0,
-        56.0,
-        &tele.net_up_history,
-        max_net,
-        theme.accent_secondary,
-        0,
+        R,
+        NET_Y + 9.0,
+        p.mute,
+        &right,
+        Align::Right,
     );
 }
 
-fn draw_media(
-    pixmap: &mut PixmapMut<'_>,
-    text: &mut TextRenderer,
-    theme: &GlassTheme,
-    media: &MediaSnapshot,
-    card_w: f32,
-    elapsed_secs: f64,
-) -> bool {
-    let art_x = MARGIN + 18.0;
-    let art_y = MUS_Y + (MUS_H - ART) * 0.5;
-    if let Some(cover) = &media.cover_rgba {
-        draw_rounded_rgba_image(
-            pixmap,
-            art_x,
-            art_y,
-            ART,
-            ART,
-            ART_R,
-            cover.width,
-            cover.height,
-            &cover.rgba,
-        );
-        if let Some(rim) = rounded_rect_path(art_x, art_y, ART, ART, ART_R) {
-            let mut paint = Paint::default();
-            paint.set_color(theme.rim_top.to_skia());
-            paint.anti_alias = true;
-            let stroke = Stroke {
-                width: 1.1,
-                ..Default::default()
-            };
-            pixmap.stroke_path(&rim, &paint, &stroke, Transform::identity(), None);
-        }
+/// (valore, unità): "12,4" "MB/s" oppure "640" "KB/s".
+fn rate(kbps: f32) -> (String, &'static str) {
+    if kbps >= 1024.0 {
+        (comma(kbps / 1024.0, 1), "MB/s")
     } else {
-        draw_glass_card(pixmap, art_x, art_y, ART, ART, ART_R, theme, false);
-        draw_icon_music(
-            pixmap,
-            art_x + ART * 0.5 - 18.0,
-            art_y + ART * 0.5 - 18.0,
-            36.0,
-            theme.text_muted,
-        );
+        (format!("{kbps:.0}"), "KB/s")
     }
+}
 
-    let info_x = art_x + ART + 14.0;
-    let info_w = (MARGIN + card_w - 16.0) - info_x;
-    if !media.active {
-        text.draw_text_clipped(
-            pixmap,
+fn draw_music(
+    pm: &mut PixmapMut<'_>,
+    t: &mut TextRenderer,
+    p: &PanelPalette,
+    m: &MediaSnapshot,
+    elapsed: f64,
+) -> bool {
+    const COVER: f32 = 48.0;
+    let tx = L + COVER + 12.0;
+    let tw = R - tx;
+    match &m.cover_rgba {
+        Some(c) => draw_rounded_rgba_image(
+            pm, L, MUSIC_Y, COVER, COVER, 10.0, c.width, c.height, &c.rgba,
+        ),
+        None => {
+            round_rect(pm, L, MUSIC_Y, COVER, COVER, 10.0, p.track);
+            draw_icon_music(pm, L + 12.0, MUSIC_Y + 12.0, 24.0, p.mute);
+        }
+    }
+    if !m.active {
+        text(
+            pm,
+            t,
             FontWeight::Medium,
-            15.5,
-            info_x + 4.0,
-            MUS_Y + (MUS_H - 19.0) * 0.5,
-            theme.text_muted,
-            "Nessun brano attivo",
-            info_x,
-            info_x + info_w,
+            16.0,
+            tx,
+            MUSIC_Y + 14.0,
+            p.mute,
+            "Nessun brano in riproduzione",
+            Align::Left,
         );
         return false;
     }
-
-    let source = if media.source_app.is_empty() {
-        "Media"
-    } else {
-        &media.source_app
-    };
-    draw_icon_platform(
-        pixmap,
-        info_x,
-        MUS_Y + 18.0,
-        16.0,
-        media.platform,
-        theme.text_muted,
-    );
-    text.draw_text_clipped(
-        pixmap,
-        FontWeight::Medium,
-        11.5,
-        info_x + 22.0,
-        MUS_Y + 19.0,
-        theme.text_secondary,
-        source,
-        info_x + 22.0,
-        info_x + info_w,
-    );
-
-    let title = if media.title.is_empty() {
+    let title = if m.title.is_empty() {
         "In riproduzione"
     } else {
-        &media.title
+        &m.title
     };
-    let mut scrolling = text.draw_text_marquee(
-        pixmap,
+    let scrolling = t.draw_text_marquee(
+        pm,
         FontWeight::Medium,
         16.0,
-        info_x,
-        MUS_Y + 44.0,
-        info_w,
-        theme.text_primary,
+        tx,
+        MUSIC_Y,
+        tw,
+        p.ink,
         title,
-        elapsed_secs,
+        elapsed,
     );
-    if !media.artist.is_empty() {
-        scrolling |= text.draw_text_marquee(
-            pixmap,
-            FontWeight::Regular,
-            13.0,
-            info_x,
-            MUS_Y + 68.0,
-            info_w,
-            theme.text_muted,
-            &media.artist,
-            elapsed_secs,
-        );
+    let mut sub = m.artist.clone();
+    if m.duration_secs > 0.5 {
+        let times = format!("{} / {}", mm_ss(m.position_secs), mm_ss(m.duration_secs));
+        sub = if sub.is_empty() {
+            times
+        } else {
+            format!("{sub} · {times}")
+        };
     }
-
-    let bar_y = MUS_Y + 102.0;
-    let frac = if media.duration_secs > 0.1 {
-        (media.position_secs / media.duration_secs) as f32
+    let sub = t.fit(FontWeight::Regular, 13.0, &sub, tw);
+    text(
+        pm,
+        t,
+        FontWeight::Regular,
+        13.0,
+        tx,
+        MUSIC_Y + 20.0,
+        p.mute,
+        &sub,
+        Align::Left,
+    );
+    let frac = if m.duration_secs > 0.1 {
+        (m.position_secs / m.duration_secs) as f32
     } else {
         0.0
     };
-    draw_progress_bar(
-        pixmap,
-        info_x,
-        bar_y,
-        info_w,
-        5.0,
-        frac,
-        theme.track_bg,
-        theme.accent,
-        false,
-    );
-    if media.duration_secs > 0.5 {
-        text.draw_text(
-            pixmap,
-            FontWeight::Regular,
-            11.0,
-            info_x,
-            bar_y + 11.0,
-            theme.text_muted,
-            &mm_ss(media.position_secs),
-        );
-        text.draw_text_right(
-            pixmap,
-            FontWeight::Regular,
-            11.0,
-            info_x + info_w,
-            bar_y + 11.0,
-            theme.text_muted,
-            &mm_ss(media.duration_secs),
+    round_bar(pm, tx, MUSIC_Y + 45.0, tw, 3.0, p.track);
+    if frac > 0.0 {
+        round_bar(
+            pm,
+            tx,
+            MUSIC_Y + 45.0,
+            (tw * frac.clamp(0.0, 1.0)).max(3.0),
+            3.0,
+            p.ink,
         );
     }
-    // Il titolo scorre solo mentre la musica suona: in pausa il pannello resta fermo
-    scrolling && media.is_playing
+    scrolling && m.is_playing
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_temp_pill(
-    pixmap: &mut PixmapMut<'_>,
-    text: &mut TextRenderer,
-    theme: &GlassTheme,
-    x: f32,
-    y: f32,
-    w: f32,
-    label: &str,
-    temp_c: Option<f32>,
-) {
-    let tint = match temp_c {
-        Some(t) if t >= 82.0 => theme.warning,
-        _ => theme.text_primary,
-    };
-    draw_pill(pixmap, x, y, w, 23.0, theme.pill_fill, theme.pill_border);
-    text.draw_text_centered(
-        pixmap,
-        FontWeight::Medium,
-        12.0,
-        x + w * 0.5,
-        y + 4.0,
-        tint,
-        label,
-    );
-}
-
-pub fn format_rate(kbps: f32) -> String {
-    if kbps >= 1024.0 {
-        format!("{:.1} MB/s", kbps / 1024.0)
-    } else if kbps >= 10.0 {
-        format!("{kbps:.0} KB/s")
-    } else {
-        format!("{kbps:.1} KB/s")
+fn round_rect(pm: &mut PixmapMut<'_>, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba) {
+    if let Some(path) = crate::render::draw::rounded_rect_path(x, y, w, h, r) {
+        pm.fill_path(
+            &path,
+            &paint(c),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
     }
 }
 
 fn mm_ss(secs: f64) -> String {
-    let total = secs.max(0.0) as u64;
-    format!("{}:{:02}", total / 60, total % 60)
+    let s = secs.max(0.0) as u64;
+    format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// `wDayOfWeek`: 0 = domenica.
+/// `wDayOfWeek`: 0 = domenica. "Sabato 12 dicembre".
 fn italian_date(day_of_week: u16, day: u16, month: u16) -> String {
-    const DAYS: [&str; 7] = ["Dom", "Lun", "Mar", "Mer", "Gio", "Ven", "Sab"];
+    const DAYS: [&str; 7] = [
+        "Domenica",
+        "Lunedì",
+        "Martedì",
+        "Mercoledì",
+        "Giovedì",
+        "Venerdì",
+        "Sabato",
+    ];
     const MONTHS: [&str; 12] = [
-        "Gen", "Feb", "Mar", "Apr", "Mag", "Giu", "Lug", "Ago", "Set", "Ott", "Nov", "Dic",
+        "gennaio",
+        "febbraio",
+        "marzo",
+        "aprile",
+        "maggio",
+        "giugno",
+        "luglio",
+        "agosto",
+        "settembre",
+        "ottobre",
+        "novembre",
+        "dicembre",
     ];
     format!(
         "{} {day} {}",
         DAYS[(day_of_week as usize) % 7],
         MONTHS[(month as usize).clamp(1, 12) - 1]
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn italian_formats() {
+        assert_eq!(comma(4.149, 2), "4,15");
+        assert_eq!(rate(12_700.0), ("12,4".to_string(), "MB/s"));
+        assert_eq!(rate(640.4), ("640".to_string(), "KB/s"));
+        assert_eq!(italian_date(6, 12, 12), "Sabato 12 dicembre");
+        assert_eq!(mm_ss(244.9), "4:04");
+    }
 }

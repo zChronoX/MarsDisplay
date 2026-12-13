@@ -26,8 +26,12 @@ type FnGetName = unsafe extern "C" fn(NvmlDevice, *mut c_char, c_uint) -> c_int;
 type FnGetTemp = unsafe extern "C" fn(NvmlDevice, c_uint, *mut c_uint) -> c_int;
 type FnGetUtil = unsafe extern "C" fn(NvmlDevice, *mut NvmlUtilization) -> c_int;
 type FnGetMem = unsafe extern "C" fn(NvmlDevice, *mut NvmlMemory) -> c_int;
-type FnGetFan = unsafe extern "C" fn(NvmlDevice, *mut c_uint) -> c_int;
 type FnGetPower = unsafe extern "C" fn(NvmlDevice, *mut c_uint) -> c_int;
+type FnGetClock = unsafe extern "C" fn(NvmlDevice, c_uint, *mut c_uint) -> c_int;
+type FnGetU32 = unsafe extern "C" fn(NvmlDevice, *mut c_uint) -> c_int;
+
+const NVML_CLOCK_GRAPHICS: c_uint = 0;
+const NVML_CLOCK_MEM: c_uint = 2;
 
 #[derive(Debug, Clone, Default)]
 pub struct NvmlMetrics {
@@ -36,8 +40,9 @@ pub struct NvmlMetrics {
     pub temp_c: Option<f32>,
     pub vram_used_mb: Option<u64>,
     pub vram_total_mb: Option<u64>,
-    pub fan_pct: Option<u32>,
     pub power_w: Option<f32>,
+    pub clock_mhz: Option<u32>,
+    pub mem_clock_mhz: Option<u32>,
 }
 
 pub struct NvmlCollector {
@@ -48,8 +53,11 @@ pub struct NvmlCollector {
     fn_get_temp: Option<FnGetTemp>,
     fn_get_util: Option<FnGetUtil>,
     fn_get_mem: Option<FnGetMem>,
-    fn_get_fan: Option<FnGetFan>,
     fn_get_power: Option<FnGetPower>,
+    fn_get_clock: Option<FnGetClock>,
+    /// "PCIe 3.0 x16": generazione e larghezza massime del collegamento (a riposo la GPU
+    /// scende a 1.0, quindi la velocità attuale confonderebbe)
+    pub bus: Option<String>,
 }
 
 unsafe impl Send for NvmlCollector {}
@@ -129,14 +137,27 @@ impl NvmlCollector {
                 .get::<FnGetMem>(b"nvmlDeviceGetMemoryInfo\0")
                 .ok()
                 .map(|s| *s);
-            let fn_get_fan = lib
-                .get::<FnGetFan>(b"nvmlDeviceGetFanSpeed\0")
-                .ok()
-                .map(|s| *s);
             let fn_get_power = lib
                 .get::<FnGetPower>(b"nvmlDeviceGetPowerUsage\0")
                 .ok()
                 .map(|s| *s);
+            let fn_get_clock = lib
+                .get::<FnGetClock>(b"nvmlDeviceGetClockInfo\0")
+                .ok()
+                .map(|s| *s);
+            let read_u32 = |sym: &[u8]| {
+                let f = lib.get::<FnGetU32>(sym).ok()?;
+                let mut v: c_uint = 0;
+                (f(device, &mut v) == 0 && v > 0).then_some(v)
+            };
+            let bus = match (
+                read_u32(b"nvmlDeviceGetMaxPcieLinkGeneration\0"),
+                read_u32(b"nvmlDeviceGetMaxPcieLinkWidth\0"),
+            ) {
+                (Some(g), Some(w)) => Some(format!("PCIe {g}.0 x{w}")),
+                (Some(g), None) => Some(format!("PCIe {g}.0")),
+                _ => None,
+            };
 
             Some(Self {
                 _lib: lib,
@@ -146,8 +167,9 @@ impl NvmlCollector {
                 fn_get_temp,
                 fn_get_util,
                 fn_get_mem,
-                fn_get_fan,
                 fn_get_power,
+                fn_get_clock,
+                bus,
             })
         }
     }
@@ -177,10 +199,14 @@ impl NvmlCollector {
                     out.vram_total_mb = Some(mem.total / (1024 * 1024));
                 }
             }
-            if let Some(f) = self.fn_get_fan {
-                let mut fan: c_uint = 0;
-                if f(self.device, &mut fan) == 0 {
-                    out.fan_pct = Some(fan);
+            if let Some(f) = self.fn_get_clock {
+                let mut mhz: c_uint = 0;
+                if f(self.device, NVML_CLOCK_GRAPHICS, &mut mhz) == 0 && mhz > 0 {
+                    out.clock_mhz = Some(mhz);
+                }
+                let mut mhz: c_uint = 0;
+                if f(self.device, NVML_CLOCK_MEM, &mut mhz) == 0 && mhz > 0 {
+                    out.mem_clock_mhz = Some(mhz);
                 }
             }
             if let Some(f) = self.fn_get_power {

@@ -10,7 +10,10 @@ Controller leggero per il display IPS **360×960** del case **Mars Gaming MC-3TC
 | GPU NVIDIA | NVML (driver NVIDIA); per altre GPU Afterburner o HWiNFO |
 | Carico e frequenza CPU | contatori PDH di Windows (gli stessi di Gestione attività) |
 | RAM, disco C:, rete | API di Windows (solo schede fisiche, niente doppi conteggi) |
-| Ventole | HWiNFO |
+| Modello CPU, core/thread, scheda madre | registro di Windows (il chipset si ricava dal nome della scheda madre) |
+| Tipo e velocità reale della RAM | tabella SMBIOS (`GetSystemFirmwareTable`) |
+| Clock GPU e memoria, bus PCIe | NVML |
+| Processi | elenco processi di Windows |
 | Meteo | Open-Meteo (nessuna chiave) |
 | Musica | Windows (GSMTC): Spotify, YouTube Music, YouTube nel browser |
 
@@ -18,9 +21,13 @@ Non servono privilegi di amministratore né driver di MarsDisplay. In Afterburne
 
 Diagnostica: `mars-display.exe --sensors` mostra cosa arriva da ogni sorgente.
 
+## Schermata
+
+Layout "Telemetria · Fasce", tema scuro (predefinito) o chiaro: ora e meteo con icona; CPU con gauge della temperatura (zona arancione oltre 80 °C) e carico sull'anello interno; scheda madre con chipset, bus GPU e processi; GPU con clock e VRAM; memoria con tipo e velocità reale; disco C:; rete; brano in riproduzione.
+
 ## Consumi
 
-Il pannello viene ridisegnato solo quando cambia qualcosa (dati una volta al secondo, musica, meteo, impostazioni). Sfondo e card sono disegnati una volta e copiati; si torna a 15–60 FPS solo con una GIF di sfondo o un titolo lungo che scorre. Senza pannello collegato e con la finestra chiusa non si disegna nulla.
+Il pannello viene ridisegnato solo quando cambia qualcosa (dati una volta al secondo, musica, meteo, impostazioni), in meno di un millisecondo. Le parti fisse sono disegnate una volta e copiate; si torna a 15–60 FPS solo con una GIF di sfondo o un titolo lungo che scorre. Senza pannello collegato e con la finestra chiusa non si disegna nulla.
 
 ## Build
 
